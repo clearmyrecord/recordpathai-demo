@@ -93,7 +93,7 @@ test("signed Stripe digital receipt binds one owner, case and exactly $50",()=>{
 test("customer digital checkout and self-file court fee disclosure are explicit",()=>{
   const html=fs.readFileSync(new URL("../packet.html",import.meta.url),"utf8");
   assert.match(html,/fulfillment_mode: fulfillment,/);
-  assert.match(html,/fulfillment==="electronic_email"/);
+  assert.match(html,/const fulfillment=selectedPacketDeliveryMode\(\)/);
   assert.match(html,/value="electronic_email"/);
   assert.match(html,/selectedPacketDeliveryMode\(\)/);
   assert.match(html,/Select.*mailing|value="mail"/);

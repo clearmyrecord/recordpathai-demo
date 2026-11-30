@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import {
   classifyVerifiedDisposition, determineFilingMethod, verifyFilingPayment,
   electronicSubmissionEnabled, courtFilingEmail, validFinalDocuments,
@@ -61,6 +62,28 @@ test("missing reviewer safeguards, applicant authorization, or zero court-fee ap
   assert.equal(determineFilingMethod({ ...common, charges: [] }).supported, false);
 });
 
+test("a complete Wood dismissal can pass the personal final-review gate without an operator review",()=>{
+  const applicantFinalReview={confirmed:true,caseId:common.caseId,formType:"sealing-dismissal",
+    allChargesConfirmed:true,noPendingProceedings:true,signedPdfSha:"a".repeat(64),
+    caseSnapshotSha:"b".repeat(64)};
+  const result=determineFilingMethod({...common,review:null,applicantFinalReview});
+  assert.equal(result.supported,true);
+  assert.equal(result.method,"electronic_email");
+  assert.equal(result.totalCents,5000);
+  assert.equal(result.courtFeeCents,0);
+  for(const altered of [
+    {...applicantFinalReview,confirmed:false},
+    {...applicantFinalReview,noPendingProceedings:false},
+    {...applicantFinalReview,allChargesConfirmed:false},
+    {...applicantFinalReview,signedPdfSha:"bad"}
+  ]) assert.equal(determineFilingMethod({...common,review:null,applicantFinalReview:altered}).supported,false);
+  assert.equal(determineFilingMethod({...common,review:null,applicantFinalReview,charges:[
+    {final_disposition:"dismissed"},{final_disposition:"convicted"}
+  ]}).supported,false);
+  assert.equal(determineFilingMethod({...common,review:null,applicantFinalReview,
+    accountType:"professional",professionalEntitled:true}).supported,false);
+});
+
 test("unsupported jurisdiction and ambiguous or mixed dispositions stay blocked", () => {
   assert.equal(determineFilingMethod({ ...common, county: "Lucas" }).method, "unsupported");
   assert.equal(determineFilingMethod({ ...common, charges: [{ final_disposition: "dismissed" }, { final_disposition: "not guilty" }] }).supported, false);
@@ -108,6 +131,16 @@ test("final documents require both unwatermarked case-specific forms", () => {
   assert.equal(validFinalDocuments(docs), true);
   assert.equal(validFinalDocuments([{ ...docs[0], watermarked: true }, docs[1]]), false);
   assert.equal(validFinalDocuments([docs[0]]), false);
+});
+
+test("Wood's official source order is validated, then delivered as application plus address form",()=>{
+  const server=fs.readFileSync(new URL("../server.js",import.meta.url),"utf8");
+  const dispatch=server.slice(server.indexOf("async function sendPaidPersonalElectronicFiling("),
+    server.indexOf("async function reconcilePaidPacketCheckout("));
+  assert.match(dispatch,/sourcePage:1,kind:"application"/);
+  assert.match(dispatch,/sourcePage:0,kind:"address_verification"/);
+  assert.match(dispatch,/parsed\[application\].*normalizedCase/s);
+  assert.match(dispatch,/isOfficialWoodDismissalFormPair\(\[parsed\[address\],parsed\[application\]\]\)/);
 });
 
 test("status vocabulary separates provider delivery from court acceptance", () => {

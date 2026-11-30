@@ -89,7 +89,9 @@ test("professional and consumer charge intake ask for only one completion date",
 
 test("professional filing packet follows consumer preparation, preview and checkout layout",()=>{
  const js=read("js/professional-practice.js"),consumer=read("packet.html"),css=read("assets/professional-modern.css"),server=read("src/professional-signed-review.js");
- for(const label of ["Your Filing Packet","Your packet and court fees","Preview Your Actual Application (View Only)","Checkout After Independent Approval"]){assert.ok(consumer.includes(label));assert.ok((js+read("professional-packet.html")).includes(label));}
+ for(const label of ["Your Filing Packet","Your packet and court fees","Preview Your Actual Application (View Only)"]){assert.ok(consumer.includes(label));assert.ok((js+read("professional-packet.html")).includes(label));}
+ assert.match(consumer,/Step 3 — Final Review, Payment and Filing/);
+ assert.match(js+read("professional-packet.html"),/Checkout After Independent Approval/);
  assert.match(js,/professional-packet-mode/);
  assert.match(css,/\.professional-packet-mode #cases>\.saved-case-card:not\(\.packet-focused\)/);
  assert.match(js,/for\(const page of \[1,2\]\)/);
@@ -116,7 +118,10 @@ test("held professional cases resume review in the consumer-style signed submiss
 });
 test("professional Step 1 submits the real signature directly and automatically loads the signed Step 2 preview",()=>{
  const js=read("js/professional-practice.js"),consumer=read("packet.html"),server=read("src/professional-signed-review.js");
- for(const label of ["Prepare My Real Signed Packet for Private Review","Draw your signature below","Confirm My Reviewed Pages Before Payment","Choose how your approved packet is fulfilled"]){assert.ok(consumer.includes(label));assert.ok(js.includes(label));}
+ for(const label of ["Prepare My Real Signed Packet for Private Review","Draw your signature below"]){assert.ok(consumer.includes(label));assert.ok(js.includes(label));}
+ assert.ok(consumer.includes("Confirm My Reviewed Pages Before Payment"));
+ assert.ok(consumer.includes("Choose how your reviewed packet is fulfilled"));
+ assert.ok(js.includes("Choose how your approved packet is fulfilled"));
  assert.doesNotMatch(js,/Approve unsigned draft|Generate & preview application|draftReviewed/);
  assert.match(js,/!signatureInk\|\|!signatureConsent\.checked\|\|!contactConfirmed\.checked\|\|!caseReviewed\.checked/);
  assert.match(js,/!==shownSnapshot/);

@@ -85,8 +85,12 @@ async function sendPaidPersonalElectronicFiling(session,fulfillmentJob){
     throw new Error("Current applicant filing authorization is required");
   const release=await packetReleaseStatus(userId,caseId,"electronic");
   if(!release.ready||release.fulfillmentMode!=="electronic_email")throw new Error("Current electronic filing review is not ready");
-  const preview=await approvedPreviewForCase(userId,caseId);
-  if(!await previewHasConfirmation(userId,caseId,preview))throw new Error("Applicant preview confirmation is missing");
+  const preview=await customerPreviewForCase(userId,caseId);
+  const confirmationRows=await supabaseRest("packet_preview_confirmations",{query:
+    "?user_id=eq."+encodeURIComponent(userId)+"&case_id=eq."+encodeURIComponent(caseId)+
+    "&select=user_id,case_id,confirmed_at,signed_pdf_sha256,case_snapshot_sha256&limit=1"});
+  const finalReviewConfirmation=Array.isArray(confirmationRows)?confirmationRows[0]:null;
+  if(!confirmedPreviewMatches(finalReviewConfirmation,preview))throw new Error("Applicant final review confirmation is missing");
   const facts=await getSavedCaseReviewFacts(userId,caseId);
   const reviewRows=await supabaseRest("packet_releases",{
     query:"?user_id=eq."+encodeURIComponent(userId)+"&case_id=eq."+encodeURIComponent(caseId)+"&limit=1"
@@ -96,6 +100,11 @@ async function sendPaidPersonalElectronicFiling(session,fulfillmentJob){
   const method=determineFilingMethod({state:facts.savedCase.case_state,county:facts.savedCase.county,
     courtType:facts.savedCase.court_type,caseId,caseNumber:facts.savedCase.case_number,
     charges:facts.charges,review,accountType:"personal",
+    applicantFinalReview:review?null:{confirmed:customerNoFeeFinalReviewAllowed(facts)&&
+      await previewHasConfirmation(userId,caseId,preview),caseId,formType:"sealing-dismissal",
+      allChargesConfirmed:facts.savedCase.metadata?.recordPathCaseReview?.all_charges_confirmed==="yes",
+      noPendingProceedings:facts.savedCase.metadata?.recordPathCaseReview?.proceedings_status==="none",
+      signedPdfSha:preview.signedPdfSha,caseSnapshotSha:preview.caseSnapshotSha},
     applicantAuthorization:{confirmed:true,caseId,authorizedAt:authorization.authorized_at,scope:authorization.authorization_scope},
     requestedMethod:"electronic_email"});
   if(!method.supported||method.method!=="electronic_email"||method.courtFeeCents!==0||
@@ -111,11 +120,13 @@ async function sendPaidPersonalElectronicFiling(session,fulfillmentJob){
   const sourcePdf=await PDFDocument.load(sourceBytes,{throwOnInvalidObject:true});
   if(sourcePdf.getPageCount()!==2)throw new Error("Wood County application must contain exactly the two approved filing pages");
   const documents=[];
-  for(let index=0;index<2;index++){
+  // The official source PDF is ordered Address Verification, then Application.
+  // Send the application first and the address form second as separate PDFs.
+  for(const item of [{sourcePage:1,kind:"application"},{sourcePage:0,kind:"address_verification"}]){
     const pageDoc=await PDFDocument.create();
-    const [page]=await pageDoc.copyPages(sourcePdf,[index]);pageDoc.addPage(page);
+    const [page]=await pageDoc.copyPages(sourcePdf,[item.sourcePage]);pageDoc.addPage(page);
     const bytes=Buffer.from(await pageDoc.save());
-    documents.push({kind:index===0?"application":"address_verification",bytes,
+    documents.push({kind:item.kind,bytes,
       sha256:createHash("sha256").update(bytes).digest("hex"),watermarked:false,
       caseNumberPresent:true,caseNumber:facts.savedCase.case_number});
   }
@@ -128,8 +139,11 @@ async function sendPaidPersonalElectronicFiling(session,fulfillmentJob){
       finally{await pdf.destroy();}
     }
     const normalizedCase=String(facts.savedCase.case_number).replace(/\s+/g,"").toLowerCase();
-    return parsed.length===2&&parsed.every(text=>text.replace(/\s+/g,"").toLowerCase().includes(normalizedCase))&&
-      isOfficialWoodDismissalFormPair(parsed);
+    const application=documents.findIndex(doc=>doc.kind==="application");
+    const address=documents.findIndex(doc=>doc.kind==="address_verification");
+    return parsed.length===2&&application>=0&&address>=0&&
+      parsed[application].replace(/\s+/g,"").toLowerCase().includes(normalizedCase)&&
+      isOfficialWoodDismissalFormPair([parsed[address],parsed[application]]);
   })();
   if(!pagesCheck)throw new Error("Final documents do not contain the reviewed case number and official two-form pair");
   const jobId=randomUUID();
@@ -154,7 +168,11 @@ async function sendPaidPersonalElectronicFiling(session,fulfillmentJob){
       status:"ready_for_electronic_filing",court_fee_cents:0,service_fee_cents:5000,mailing_fee_cents:0,
       applicant_authorized_by:userId,applicant_authorized_at:authorization.authorized_at,
       authorization_scope:"submit_to_court",authorization_version:authorization.statement_version,
-      authorization_evidence:{authorization_id:authorization.id,retained_signed_original:true},
+      authorization_evidence:{authorization_id:authorization.id,retained_signed_original:true,
+        final_review:{basis:review?"reviewer_approved_applicant_confirmation":"applicant_final_review",
+          confirmed_at:finalReviewConfirmation.confirmed_at,
+          signed_pdf_sha256:finalReviewConfirmation.signed_pdf_sha256,
+          case_snapshot_sha256:finalReviewConfirmation.case_snapshot_sha256}},
       stripe_session_id:current.id,stripe_verified_at:now,final_document_refs:documentRefs,
       fulfillment_job_id:fulfillmentJob?.id||null}
   });
@@ -708,6 +726,7 @@ app.get("/api/packet/checkout-readiness",async(req,res)=>{
     ok:ready,ready,
     missing,quote:result.quote,
     previewConfirmed:confirmed,
+    reviewBasis:result.reviewBasis||null,
     reviewState:ready?"ready":result.ready?"preview_required":result.reviewState||"blocked",
     profileId:result.profileId||null
   });
@@ -2079,10 +2098,11 @@ async function packetReleaseStatus(userId,caseId,deliveryMode="mail") {
       query:"?account_type=eq.personal&case_id=eq."+encodeURIComponent(caseId)+"&user_id=eq."+encodeURIComponent(userId)+"&revoked_at=is.null&limit=1"
     }):[];
     const filingAuthorization=Array.isArray(authorizations)?authorizations[0]:null;
-    // An absent release is normal after the applicant submits the signed PDF.
-    // Check the actual saved draft before implying case details have changed.
-    // The customer-dismissal digital exception below remains unchanged.
-    if(!review && !customerDismissalReviewAllowed(facts)){
+    // An absent operator release is normal for the consumer's final review
+    // path. The applicant's confirmation is the final document review for a
+    // strictly eligible Wood dismissal/not-guilty case; other outcomes remain in the private
+    // reviewer queue.
+    if(!review && !customerNoFeeFinalReviewAllowed(facts)){
       const quote=quotePacketPricing({state:facts.savedCase.case_state,county:facts.savedCase.county,
         courtType:facts.savedCase.court_type,formType:expectedFormType(facts.savedCase,facts.charges)});
       if(deliveryMode==="digital"&&Number.isSafeInteger(quote.courtFeeCents)){quote.totalCents=5000;quote.courtFeeCollectedCents=0;quote.directCourtPaymentRequired=quote.courtFeeCents>0;}
@@ -2109,13 +2129,39 @@ async function packetReleaseStatus(userId,caseId,deliveryMode="mail") {
       applicantFilingAuthorizationVerified:Boolean(filingAuthorization?.authorization_scope==="submit_to_court" && filingAuthorization?.authorized_by===userId),
       physicallySignedOriginalAttested:filingAuthorization?.retained_signed_original===true
     };
-    if(!review && customerDismissalReviewAllowed(facts)){
+    if(!review && customerNoFeeFinalReviewAllowed(facts)){
+      if(deliveryMode==="electronic"){
+        const finalPreview=await approvedPreviewForCase(userId,caseId);
+        const previewConfirmed=await previewHasConfirmation(userId,caseId,finalPreview);
+        const authorized=filingAuthorization?.user_id===userId && filingAuthorization?.authorized_by===userId &&
+          filingAuthorization?.authorization_scope==="submit_to_court" &&
+          filingAuthorization?.statement_version==="wood-no-fee-email-v1" &&
+          filingAuthorization?.retained_signed_original===true;
+        const applicantFinalReview={confirmed:previewConfirmed,caseId,formType:"sealing-dismissal",
+          allChargesConfirmed:facts.savedCase.metadata?.recordPathCaseReview?.all_charges_confirmed==="yes",
+          noPendingProceedings:facts.savedCase.metadata?.recordPathCaseReview?.proceedings_status==="none",
+          signedPdfSha:finalPreview.signedPdfSha,caseSnapshotSha:finalPreview.caseSnapshotSha};
+        const method=determineFilingMethod({state:facts.savedCase.case_state,county:facts.savedCase.county,
+          courtType:facts.savedCase.court_type,caseId,caseNumber:facts.savedCase.case_number,
+          charges:facts.charges,review:null,applicantFinalReview,
+          applicantAuthorization:authorized?{confirmed:true,caseId,authorizedAt:filingAuthorization.authorized_at,
+            scope:filingAuthorization.authorization_scope}:null,requestedMethod:"electronic_email"});
+        const quote=quotePacketPricing({state:facts.savedCase.case_state,county:facts.savedCase.county,
+          courtType:facts.savedCase.court_type,formType:"sealing-dismissal"});
+        quote.totalCents=5000;quote.courtFeeCents=0;quote.courtFeeCollectedCents=0;
+        const missing=[];
+        if(!previewConfirmed)missing.push("Review the watermarked signed application and confirm it as your final document review.");
+        if(!authorized)missing.push("Authorize RecordPathAI to submit this case and confirm retention of the physically signed original.");
+        if(!runtime.electronicFilingEnabled)missing.push("Wood County electronic submission is not enabled for live use.");
+        if(!runtime.stripeLiveEnabled)missing.push("Secure Stripe checkout is not enabled for live use.");
+        if(!method.supported)missing.push(method.reason||"The saved case does not meet the electronic filing requirements.");
+        return {ready:missing.length===0,missing,reviewState:previewConfirmed?"blocked":"preview_required",
+          quote,profileId:"oh-wood-common-pleas",
+          signedPdfSha:finalPreview.signedPdfSha,caseFingerprint:finalPreview.caseSnapshotSha,
+          fulfillmentMode:method.supported?"electronic_email":"blocked",reviewBasis:"applicant_final_review"};
+      }
       if(deliveryMode==="mail")return {ready:false,missing:[
         "Court mailing is on hold for this dismissal. Select digital delivery for the $50 packet. The court fee is $0."
-      ],quote:quotePacketPricing({state:facts.savedCase.case_state,county:facts.savedCase.county,
-        courtType:facts.savedCase.court_type,formType:"sealing-dismissal"})};
-      if(deliveryMode==="electronic")return {ready:false,missing:[
-        "Electronic filing requires independent approval of the complete application and no-fee eligibility before checkout."
       ],quote:quotePacketPricing({state:facts.savedCase.case_state,county:facts.savedCase.county,
         courtType:facts.savedCase.court_type,formType:"sealing-dismissal"})};
       const draft=await savedDraftPreviewForCase(userId,caseId);
@@ -2137,14 +2183,15 @@ async function packetReleaseStatus(userId,caseId,deliveryMode="mail") {
 function previewFailure(message,status=409){
   const e=new Error(message);e.httpStatus=status;return e;
 }
-function customerDismissalReviewAllowed({savedCase,charges}){
+function customerNoFeeFinalReviewAllowed({savedCase,charges}){
   const answers=savedCase.metadata?.recordPathCaseReview;
   return findCourtProfile({state:savedCase.case_state,county:savedCase.county,courtType:savedCase.court_type})?.id==="oh-wood-common-pleas" &&
     answers?.all_charges_confirmed==="yes" && answers.proceedings_status==="none" &&
     charges.length>0 && charges.every(charge=>{
       const date=charge.disposition_date || charge.flags?.recordPathIntake?.disposition_date ||
         (charges.length===1 && savedCase.disposition_date);
-      return savedChargeOutcome(charge)==="dismissed" && /^\d{4}-\d{2}-\d{2}$/.test(date||"") &&
+      const outcome=savedChargeOutcome(charge).trim().toLowerCase();
+      return ["dismissed","dismissal","not guilty","acquittal","acquitted"].includes(outcome) && /^\d{4}-\d{2}-\d{2}$/.test(date||"") &&
         date<=new Date().toISOString().slice(0,10) && Number.isFinite(Date.parse(date)) &&
         new Date(date).toISOString().slice(0,10)===date;
     });
@@ -2159,7 +2206,7 @@ async function approvedPreviewForCase(userId,caseId){
   ]);
   const review=Array.isArray(releases)?releases[0]:null;
   const draft=Array.isArray(drafts)?drafts[0]:null;
-  if(!review && customerDismissalReviewAllowed(facts)){
+  if(!review && customerNoFeeFinalReviewAllowed(facts)){
     const source=await savedDraftPreviewForCase(userId,caseId);
     const bytes=await fetchExactApprovedPreviewPdf(source);
     const {getDocument}=await import("pdfjs-dist/legacy/build/pdf.mjs");
@@ -2171,7 +2218,10 @@ async function approvedPreviewForCase(userId,caseId){
         const page=await pdf.getPage(n);
         text.push((await page.getTextContent()).items.map(item=>item.str).join(""));
       }
-      if(!isOfficialWoodDismissalFormPair(text))throw previewFailure("Submit the correct signed dismissal application.");
+      const normalizedCase=String(facts.savedCase.case_number||"").replace(/\s+/g,"").toLowerCase();
+      if(!isOfficialWoodDismissalFormPair(text)||!normalizedCase||
+         !text[1].replace(/\s+/g,"").toLowerCase().includes(normalizedCase))
+        throw previewFailure("Submit the complete official dismissal and Address Verification forms, with the saved case number on the application.");
     }finally{await pdf.destroy();}
     return {...source,reviewBasis:"customer"};
   }
@@ -2226,8 +2276,8 @@ async function savedDraftPreviewForCase(userId,caseId){
 }
 async function customerPreviewForCase(userId,caseId){
   const source=await savedDraftPreviewForCase(userId,caseId);
-  // Do not claim approval from a status flag or browser field. The full
-  // independent review release gate determines whether this is approved.
+  // A draft is never represented as approved. The exact Wood dismissal route
+  // is independently validated by approvedPreviewForCase below.
   try{
     const approved=await approvedPreviewForCase(userId,caseId);
     if(approved.signedPdfSha===source.signedPdfSha &&
@@ -2236,8 +2286,7 @@ async function customerPreviewForCase(userId,caseId){
       return {...source,stage:"approved",reviewBasis:approved.reviewBasis||"reviewer"};
     }
   }catch(error){
-    // A draft is still viewable while its independent review is pending.
-    // The complete approved-only check remains mandatory for confirmation.
+    // A draft is still viewable while the reviewer decision is pending.
     if(error?.httpStatus===503)throw error;
   }
   return source;

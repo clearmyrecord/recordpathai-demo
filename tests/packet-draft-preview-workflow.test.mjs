@@ -14,7 +14,7 @@ test("The packet UI follows actual customer steps rather than exposing a locked 
   assert.ok(html.indexOf('id="openApprovedPreviewBtn"')<html.indexOf('id="generateSealingBtn"'));
   assert.match(html,/Step 1 — Prepare and Submit Your Real Signed Packet/);
   assert.match(html,/Step 2 — Preview Your Actual Application/);
-  assert.match(html,/Step 3 — Checkout After Independent Approval/);
+  assert.match(html,/Step 3 — Final Review, Payment and Filing/);
 });
 
 test("Authenticated pending draft may be viewed as watermarked images, never unwatermarked PDF",()=>{
@@ -79,19 +79,24 @@ test("No draft is a guided Step 1 state, not a checkout error",()=>{
   assert.match(html,/Your signed packet was received\./);
 });
 
-test("a valid saved draft with no release is pending review, not a snapshot mismatch",()=>{
+test("a complete applicant-final-review case can proceed without an operator release",()=>{
  const status=server.split('async function packetReleaseStatus(')[1]?.split('function previewFailure(',1)[0];
  assert.ok(status);
- assert.match(status,/if\(!review && !customerDismissalReviewAllowed\(facts\)\)/);
+ assert.match(status,/if\(!review && !customerNoFeeFinalReviewAllowed\(facts\)\)/);
+ assert.match(status,/reviewBasis:"applicant_final_review"/);
+ assert.match(status,/previewHasConfirmation\(userId,caseId,finalPreview\)/);
+ assert.match(status,/applicant_filing_authorizations/);
+ assert.match(status,/Authorize RecordPathAI to submit this case/);
+ const readiness=server.split('app.get("/api/packet/checkout-readiness"')[1]?.split('app.get("/api/packet/preview-manifest"',1)[0];
+ assert.match(readiness,/reviewBasis:result\.reviewBasis\|\|null/);
  assert.match(status,/await savedDraftPreviewForCase\(userId,caseId\)/);
  assert.match(status,/ready:false,reviewState:"pending_review"/);
  assert.match(status,/reviewState:error\?\.httpStatus===409\?"draft_required":"unavailable"/);
  assert.match(status,/return evaluatePacketRelease/);
- assert.match(html,/Signed application received — review pending/);
- assert.match(html,/Check review status/);
- const handler=html.split('if\(review.ready!==true\)')[1]||html.split('if(review.ready!==true)')[1];
- assert.ok(handler);
- assert.match(handler,/review.reviewState==="pending_review"/);
+ assert.match(html,/This is my final review of the exact watermarked proof/);
+ assert.match(html,/final review is recorded\. Payment stays locked/);
+ assert.match(html,/Recheck filing requirements/);
+ assert.match(html,/review.reviewState==="pending_review"/);
 });
 test("consumer operator review queue and PDF are private, unchanged and cannot create approval",()=>{
  const queue=server.split('app.get("/api/operator/packet/review-queue"')[1]?.split('app.post("/api/operator/packet/release"',1)[0];

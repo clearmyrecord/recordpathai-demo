@@ -1101,21 +1101,21 @@
               </section>
               <section id="approvedPreviewPanel" aria-label="Watermarked signed packet preview" style="margin-top:18px;padding:18px;border:1px solid #b8c9e8;border-radius:14px;background:#f5f8ff;">
                 <h3 style="margin:0 0 8px;color:#17396d;">Step 2 — Preview Your Actual Application (View Only)</h3>
-                <p style="margin:0 0 14px;line-height:1.5;">This preview shows the <strong>last submitted signed draft</strong>. If you correct or add contact details in Step 1, you must submit a <strong>new signed packet</strong> before the preview will change. After Step 1, view each page of your submitted <strong>draft</strong> with a permanent <strong>PREVIEW ONLY — NOT FOR FILING</strong> watermark. For an eligible Wood County dismissal, review every page of the watermarked proof and confirm the exact signed document for payment. Checkout remains locked until the required independent review and eligibility checks are complete. <strong>No unwatermarked PDF download is available until Stripe verifies payment.</strong> Court checks and filings remain separate.</p>
+                <p style="margin:0 0 14px;line-height:1.5;">This preview shows the <strong>last submitted signed draft</strong>. If you correct or add contact details in Step 1, you must submit a <strong>new signed packet</strong> before the preview will change. After Step 1, view each page of your submitted <strong>draft</strong> with a permanent <strong>PREVIEW ONLY — NOT FOR FILING</strong> watermark. For a complete qualifying Wood County dismissal or not-guilty case, your exact-page confirmation is the final document review. No-bill, mixed and other outcomes require additional review. <strong>No unwatermarked PDF download is available until Stripe verifies payment.</strong> Physical court checks are separate.</p>
                 <button type="button" id="openApprovedPreviewBtn" class="sig-small-btn" style="background:#1b4b9a;color:white;">Reload Signed Application Preview (View Only)</button>
                 <p id="approvedPreviewStatus" role="status" aria-live="polite" style="margin:12px 0;color:#344c74;">Prepare your signed packet in Step 1. Both watermarked pages will appear here automatically.</p>
                 <div id="approvedPreviewPages" hidden style="max-height:520px;overflow:auto;background:#e7edf6;padding:10px;border-radius:9px;" aria-label="Watermarked signed packet pages"></div>
                 <label id="approvedPreviewConsentLabel" hidden style="display:flex;gap:10px;margin-top:14px;line-height:1.5;">
                   <input type="checkbox" id="approvedPreviewConsent" style="margin-top:4px;">
-                  <span>I reviewed every displayed page of my <strong>signed</strong> application, including the court, case number and signature. I approve this exact watermarked proof for the packet preparation purchase. This is my final document review; it does not replace independent approval or authorize court filing or issuing a check.</span>
+                  <span>I reviewed every displayed page of my <strong>signed</strong> application, including the court, case number and signature. This is my final review of the exact watermarked proof. It does not authorize court filing or issuing a check.</span>
                 </label>
                 <button type="button" id="confirmApprovedPreviewBtn" class="sig-small-btn" hidden style="margin-top:10px;">Confirm My Reviewed Pages Before Payment</button>
               </section>
               <section id="packetPaymentStep" style="margin-top:18px;">
-                <h3 style="margin:0 0 8px;color:#17396d;">Step 3 — Checkout After Independent Approval</h3>
-                <p style="margin:0 0 12px;color:#526780;line-height:1.5;">After independent review, inspect and confirm your exact signed proof before payment. Checkout remains unavailable until all required independent approval, eligibility and filing safeguards are complete. Qualifying Wood County dismissed and not-guilty applications can be submitted electronically for the $50 Personal Account service fee and $0 court fee when the live filing safeguards are enabled. Eligible conviction applications requiring a court fee remain physical filings: $50 service fee plus the $100 court fee. Court approval is not guaranteed.</p>
+                <h3 style="margin:0 0 8px;color:#17396d;">Step 3 — Final Review, Payment and Filing</h3>
+                <p style="margin:0 0 12px;color:#526780;line-height:1.5;">For a complete Wood County dismissal or not-guilty case that meets the saved-case checks, you are the final reviewer: inspect the watermarked signed forms, confirm the exact proof, and explicitly authorize submission. Qualifying applications can be submitted electronically for the $50 Personal Account service fee and $0 court fee when live filing safeguards are enabled. No-bill, mixed and other outcomes require additional review. Eligible conviction applications requiring a court fee remain physical filings: $50 service fee plus the $100 court fee. Court approval is not guaranteed.</p>
                 <fieldset id="packetDeliveryChoice" style="margin:10px 0 18px;border:1px solid #d6e0ef;border-radius:12px;padding:12px 15px;">
-                  <legend style="font-weight:700;color:#17396d;">Choose how your approved packet is fulfilled</legend>
+                  <legend style="font-weight:700;color:#17396d;">Choose how your reviewed packet is fulfilled</legend>
                   <label style="display:block;margin:8px 0;"><input type="radio" name="packetDeliveryMode" value="electronic_email"> Pay and File electronically — qualifying Wood County dismissed and not-guilty cases only; $50 service fee, $0 court fee, no Lob or mailing</label>
                   <label style="display:block;margin:8px 0;"><input type="radio" name="packetDeliveryMode" value="mail" checked> Physical filing by mail — eligible Wood County convictions; $50 service fee plus the $100 court fee</label>
                   <label style="display:block;margin:8px 0;"><input type="radio" name="packetDeliveryMode" value="digital_only"> $50 approved digital PDF — I submit it to the court myself</label>
@@ -3047,8 +3047,8 @@ document.addEventListener("DOMContentLoaded", async function () {
           ["The form eligibility verification module could not load. Refresh before payment."],"checkout");
         const base=helper.requirements(data);
         // A checked-in client registry or a self-entered date is not proof of legal
-        // eligibility. No Wood County checkout, filing, or mail until an authenticated,
-        // server-verified legal reviewer/approval path is implemented.
+        // eligibility. Wood dismissal checkout uses the authenticated saved-case
+        // checks, the applicant's exact-proof review, and explicit filing consent.
         if(base.state==="OH"){
           const pilot=window.RecordPathOhioReview;
           if(!pilot)return showPrerequisiteErrors(
@@ -3059,7 +3059,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             ? "The Wood County R.C. 2953.33 dismissal quote is $50 preparation plus a $0 court filing fee."
             : "An approved Wood County conviction mailing costs $150, tax included ($50 preparation + $100 court deposit).";
           return showPrerequisiteErrors(
-            ["Checkout requires independent review of your saved case and confirmation of the signed forms. "+ohioQuote+" Review covers the official docket, final outcome, exclusions and approved filing instructions. "+
+            ["Complete Wood County dismissal applications use your final review of the exact signed forms; other Ohio outcomes require additional review. "+ohioQuote+" Confirm all case details and pending proceedings in Record Details. "+
              review.issues.slice(0,3).join(" ")],"checkout");
         }
         if(!["wave1","pilot","preparatory"].includes(base.scope))
@@ -3344,7 +3344,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             throw new Error("Before Private Review, complete: "+names.join(", ")+rest+
               ". The required fields are now shown in Step 1. No PDF was uploaded.");
           }
-          setStatus("Preparing your actual saved-case PDF in private storage for independent review...");
+          setStatus("Saving your signed application securely so you can review the watermarked proof...");
           const bytes=await renderSignedCourtPdfBytes(data,selected);
           const client=await window.RecordPathSupabase.getClient();
           const session=await client.auth.getSession();
@@ -3392,7 +3392,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             return;
           }
           if(!isPacketPaymentBypassEnabled())
-            throw new Error("The final court packet requires verified Stripe payment and independent court review.");
+            throw new Error("The final court packet requires verified Stripe payment and your completed final review.");
           if (!ensurePacketGenerationPrerequisites()) return;
           setStatus("Generating local development PDF packet...");
 
@@ -3984,7 +3984,8 @@ document.addEventListener("DOMContentLoaded", async function () {
         panel.hidden=false;panel.replaceChildren();
         const heading=document.createElement("strong");
         heading.textContent=payload?.ready===true
-          ?"Approved packet: checkout available"
+          ?payload?.reviewBasis==="applicant_final_review"?"Final review complete: checkout available":"Approved packet: checkout available"
+          :payload?.reviewBasis==="applicant_final_review"?"Final review complete: checking filing requirements"
           :payload?.reviewState==="pending_review"?"Signed application received — review pending"
           :payload?.reviewState==="preview_required"?"Approved — confirm your preview"
           :payload?.reviewState==="draft_required"?"Signed application required"
@@ -3992,13 +3993,13 @@ document.addEventListener("DOMContentLoaded", async function () {
         panel.append(heading);
         const message=document.createElement("p");
         message.textContent=payload?.ready===true
-          ?"Your exact signed PDF and watermarked preview are approved. Continue to the secure Stripe checkout." + (Number.isSafeInteger(payload?.quote?.totalCents) ? " Total due: $"+(payload.quote.totalCents/100).toFixed(2)+"." : "")
-          :"The eligibility estimate does not authorize payment. Complete the outstanding requirements below:";
+          ?(payload?.reviewBasis==="applicant_final_review"?"Your final review of every watermarked page is recorded, and the saved-case checks passed. Continue to secure Stripe checkout.":"Your exact signed PDF and watermarked preview are approved. Continue to the secure Stripe checkout.") + (Number.isSafeInteger(payload?.quote?.totalCents) ? " Total due: $"+(payload.quote.totalCents/100).toFixed(2)+"." : "")
+          :payload?.reviewBasis==="applicant_final_review"?"Your final review is recorded. Payment stays locked until the saved-case, filing authorization, payment and submission safeguards pass.":"The eligibility estimate does not authorize payment. Complete the outstanding requirements below:";
         if(payload?.reviewState==="pending_review")message.textContent="Your signed application is saved in RecordWatch and is waiting for independent review. You do not need to sign or upload it again unless you change the saved case. No payment has been taken.";
         if(payload?.reviewState==="preview_required")message.textContent="The review is complete. Open both watermarked pages in Step 2 and confirm the exact application before paying.";
         panel.append(message);
         if(payload?.ready===true)return;
-        const retry=document.createElement("button");retry.type="button";retry.className="sig-small-btn";retry.textContent="Check review status";
+        const retry=document.createElement("button");retry.type="button";retry.className="sig-small-btn";retry.textContent=payload?.reviewBasis==="applicant_final_review"?"Recheck filing requirements":"Check review status";
         retry.addEventListener("click",async()=>{
           retry.disabled=true;
           try{
@@ -4019,6 +4020,8 @@ document.addEventListener("DOMContentLoaded", async function () {
           if(/exact mapped court|form type/i.test(r))
             items.add("Confirm the filing court and exact final form type in Record Details.");
           else if(/No signed packet|Digital Stripe checkout|Court mailing is on hold/i.test(r))items.add(r);
+          else if(payload?.reviewBasis==="applicant_final_review"&&/saved case|case details/i.test(r))
+            items.add("Your saved Wood County case details must match the signed application. Open Record Details and verify the case number, charges, outcomes and disposition dates.");
           else if(/reviewer|reviewed|snapshot/i.test(r))
             items.add("A separate reviewer must approve this saved case and its unchanged case snapshot.");
           else if(/signed packet|private storage/i.test(r))
@@ -4185,7 +4188,7 @@ document.addEventListener("DOMContentLoaded", async function () {
           const result=await response.json().catch(()=>({}));
           if(!response.ok||result.confirmed!==true)
             throw new Error(result.error||"The packet could not be confirmed. Please reopen it.");
-          if(status)status.textContent="Your final review of this exact watermarked proof is recorded. Checkout remains locked until the required independent approval, eligibility and filing safeguards are complete.";
+          if(status)status.textContent="Your final review of this exact watermarked proof is recorded. Checkout opens only after your saved-case and filing safeguards pass.";
           setCheckoutError("");
           try{
             const readiness=await checkServerPacketReadiness(approvedPreviewState.caseId);
@@ -4193,7 +4196,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             if(readiness?.ready===true && pay && !isPacketPaymentComplete()){
               pay.disabled=false;
               pay.textContent=packetCheckoutButtonLabel();
-              if(status)status.textContent="Your final review is complete and this exact packet is approved for checkout.";
+              if(status)status.textContent="Your final review is complete and this exact packet is ready for checkout.";
             }
           }catch{
             if(status)status.textContent+=" Checkout opens once the requirements for your saved case are met.";
@@ -4269,12 +4272,17 @@ document.addEventListener("DOMContentLoaded", async function () {
             await generateSealingPdf();
             return;
           }
-          // HTTP 409 means independent review is pending, not a Stripe error.
+          // Record the applicant's explicit filing consent before checking
+          // readiness; the server still fails closed unless the final-review
+          // packet and all eligibility safeguards match.
           const reviewCase=await resolveCheckoutCase();
+          if(selectedPacketDeliveryMode()==="electronic_email"){
+            await saveElectronicFilingAuthorization(reviewCase?.checkoutCase?.saved_case_id);
+          }
           const review=await inspectPacketReadiness(reviewCase?.checkoutCase?.saved_case_id);
           if(review.ready!==true){
             if(review.reviewState==="pending_review"||review.reviewState==="preview_required"){
-              setStatus(review.reviewState==="pending_review"?"Signed application saved. Independent review is pending; no payment was taken.":"Review approved. Confirm your signed preview in Step 2 before paying.");
+              setStatus(review.reviewState==="pending_review"?"This application needs additional case review before checkout; no payment was taken.":"Final review is complete. Confirm your signed preview in Step 2 before paying.");
               if(review.reviewState==="preview_required")await openApprovedPacketPreview();
               document.getElementById("packetReviewStatus")?.scrollIntoView({block:"nearest"});
               return;
@@ -4334,9 +4342,8 @@ document.addEventListener("DOMContentLoaded", async function () {
           }
 
           const fulfillment=selectedPacketDeliveryMode();
-          setStatus("Verifying independent case approval and the selected fulfillment route...");
+          setStatus("Verifying your final review and the selected filing route...");
           const verifiedCaseId=checkoutCase.saved_case_id||checkoutCase.case_id;
-          if(fulfillment==="electronic_email")await saveElectronicFilingAuthorization(verifiedCaseId);
           const packetRelease=await checkServerPacketReadiness(verifiedCaseId,fulfillment);
           const priceCents=packetRelease?.quote?.totalCents;
           if(!Number.isSafeInteger(priceCents) || priceCents<5000)
