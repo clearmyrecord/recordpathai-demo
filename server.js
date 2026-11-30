@@ -267,6 +267,7 @@ async function reconcilePaidPacketCheckout(session,res,verifiedEvent){
       body:{event_id:verifiedEvent.id,stripe_session_id:current.id,
         event_type:verifiedEvent.type}
     });
+    await syncVerifiedPacketPurchaseRecords(current,owner,caseId);
     // Court deposit is passed to the court, not an affiliate commission base.
     await recordAffiliateCommission(current,"packet_preparation",owner,PACKET_PRICE_CENTS);
     let electronic=null;
@@ -277,6 +278,48 @@ async function reconcilePaidPacketCheckout(session,res,verifiedEvent){
     console.warn("Stripe packet reconciliation unavailable",error?.name||"unknown");
     return res.status(503).json({ok:false,error:"Stripe payment or private fulfillment queue unavailable; delivery will retry."});
   }
+}
+
+// Recover the account ledger and saved-case payment marker from a Stripe
+// session that has been independently verified by the server. Both writes are
+// idempotent, so webhook retries and a later dashboard refresh are safe.
+async function syncVerifiedPacketPurchaseRecords(session,userId,caseId){
+  if(!verifiedPacketSession(session,userId,caseId) ||
+     !validCaseId(userId) || !validCaseId(caseId))
+    throw new Error("Verified packet payment required for account reconciliation.");
+  const metadata=Object.assign({},session.metadata,{product:"packet_generation",
+    idempotency_key:"packet:"+session.id});
+  await createLedgerEntry({
+    user_id:userId,case_id:caseId,entry_type:"packet_purchase",
+    description:"RecordPathAI packet purchase",amount_cents:session.amount_total,
+    debit_cents:session.amount_total,credit_cents:0,status:"posted",
+    stripe_session_id:session.id,
+    stripe_payment_intent_id:typeof session.payment_intent==="string"?session.payment_intent:session.payment_intent?.id||null,
+    stripe_customer_id:typeof session.customer==="string"?session.customer:session.customer?.id||null,
+    related_packet_id:session.client_reference_id||null,metadata
+  },{userId});
+  const [ledgerRow]=await supabaseRest("user_ledger_entries",{
+    query:"?user_id=eq."+encodeURIComponent(userId)+"&stripe_session_id=eq."+
+      encodeURIComponent(session.id)+"&limit=1"
+  });
+  if(!ledgerRow || ledgerRow.status!=="posted")
+    throw new Error("Verified packet purchase was not persisted to the account ledger.");
+  const caseQuery="?id=eq."+encodeURIComponent(caseId)+"&user_id=eq."+encodeURIComponent(userId)+
+    "&select=id,packet_status,packet_paid_at&limit=1";
+  const [savedCase]=await supabaseRest("saved_cases",{query:caseQuery});
+  if(!savedCase||savedCase.id!==caseId)
+    throw new Error("Verified packet payment was not linked to the saved case.");
+  if(!savedCase.packet_paid_at){
+    const now=new Date().toISOString();
+    const rows=await supabaseRest("saved_cases",{
+      method:"PATCH",query:caseQuery,
+      body:{packet_status:"paid",packet_paid_at:now,updated_at:now},
+      prefer:"return=representation"
+    });
+    if(!Array.isArray(rows)||!rows.some(row=>row.id===caseId))
+      throw new Error("Verified packet payment was not linked to the saved case.");
+  }
+  return {ledger_recorded:true,case_payment_recorded:true,duplicate:false};
 }
 
 // Stripe requires the original raw body for signature verification.
@@ -645,7 +688,30 @@ app.get("/api/packet/filing-status",async(req,res)=>{
       electronicJobsPromise
     ]);
     const latest=(rows)=>Array.isArray(rows)?rows[0]||null:null;
-    const job=latest(jobs);
+    let job=latest(jobs);
+    // A signed Stripe webhook may have fulfilled the email while the browser
+    // missed the success-page ledger call. Reconcile that exact session when
+    // the account opens its own filing status; never trust a client payment flag.
+    if(job?.stripe_session_id && job.status!=="cancelled" && stripe){
+      try{
+        const [receipt]=await supabaseRest("packet_payment_webhook_receipts",{
+          query:"?stripe_session_id=eq."+encodeURIComponent(job.stripe_session_id)+
+            "&event_type=in.(checkout.session.completed,checkout.session.async_payment_succeeded)&limit=1"
+        });
+        if(receipt){
+          const paidSession=await stripe.checkout.sessions.retrieve(job.stripe_session_id);
+          if(paidSession?.livemode===true && paidSession.metadata?.userId===user.id &&
+             paidSession.metadata?.saved_case_id===caseId &&
+             paidSession.metadata?.productType==="record-sealing-packet" &&
+             verifiedPacketSession(paidSession,user.id,caseId)){
+            await syncVerifiedPacketPurchaseRecords(paidSession,user.id,caseId);
+            job={...job,status:"paid_hold"};
+          }
+        }
+      }catch(error){
+        console.warn("Verified packet dashboard reconciliation unavailable",error?.name||"unknown");
+      }
+    }
     const electronicJob=latest(electronicJobs);
     const timeline=projectPacketFulfillment({
       draft:latest(drafts),review:latest(reviews),job
@@ -2998,7 +3064,8 @@ app.post("/api/packet/download-approved",async(req,res)=>{
       return res.status(403).json({ok:false,error:"Payment was not verified for this saved case."});
     const purchasedSha=session.metadata?.signedPdfSha;
     if(libraryJob && (!session.livemode || !/^[a-f0-9]{64}$/.test(purchasedSha||"")))return res.status(409).json({ok:false,error:"The exact purchased document needs support verification. Do not pay again."});
-    if((libraryJob || session.metadata?.fulfillmentMode==="digital_only") && /^[a-f0-9]{64}$/.test(purchasedSha||"")){
+    if((libraryJob || ["digital_only","electronic_email"].includes(session.metadata?.fulfillmentMode)) &&
+       session.livemode===true && /^[a-f0-9]{64}$/.test(purchasedSha||"")){
       const bytes=await fetchExactApprovedPreviewPdf({path:"private/packets/"+caseId+"/"+purchasedSha+".pdf",signedPdfSha:purchasedSha});
       res.setHeader("Cache-Control","private, no-store");
       res.setHeader("Content-Disposition",'attachment; filename="recordpathai-signed-application.pdf"');
@@ -3049,8 +3116,10 @@ app.post("/api/packet/verify-payment", async (req, res) => {
     const requestedCaseId = safe((req.body || {}).case_id || (req.body || {}).saved_case_id);
     if (!verifiedPacketSession(session, user.id, requestedCaseId || null))
       return res.status(403).json({ ok: false, paid: false, error: "Payment not verified for this account" });
+    const caseId=session.metadata.saved_case_id||session.metadata.case_id||null;
+    if(caseId && packetDatabaseReady())await syncVerifiedPacketPurchaseRecords(session,user.id,caseId);
     res.setHeader("Cache-Control", "no-store, private");
-    return res.json({ ok: true, paid: true, sessionId: session.id, caseId: session.metadata.saved_case_id || session.metadata.case_id || null });
+    return res.json({ ok: true, paid: true, sessionId: session.id, caseId });
   } catch (error) {
     console.error("Packet verification failed", error?.type || error?.name || "unknown");
     return res.status(502).json({ ok: false, paid: false, error: "Payment verification unavailable" });
@@ -3068,26 +3137,16 @@ app.post("/api/ledger/packet-purchase", async (req, res) => {
     const session = await stripe.checkout.sessions.retrieve(sessionId);
     if (!verifiedPacketSession(session, user.id))
       return res.status(403).json({ ok: false, error: "Payment not verified for this account" });
-    const metadata = Object.assign({}, session.metadata, {
-      product: "packet_generation", idempotency_key: "packet:" + session.id
+    const caseId=session.metadata.saved_case_id||session.metadata.case_id||null;
+    if(!caseId || !packetDatabaseReady())return res.status(409).json({ok:false,error:"Paid packet is not linked to a saved case."});
+    const result=await syncVerifiedPacketPurchaseRecords(session,user.id,caseId);
+    const [entry]=await supabaseRest("user_ledger_entries",{
+      query:"?user_id=eq."+encodeURIComponent(user.id)+"&stripe_session_id=eq."+
+        encodeURIComponent(session.id)+"&limit=1"
     });
-    const entry = await createLedgerEntry({
-      user_id: user.id,
-      case_id: session.metadata.saved_case_id || session.metadata.case_id || null,
-      entry_type: "packet_purchase",
-      description: "RecordPathAI packet unlock",
-      amount_cents: PACKET_PRICE_CENTS,
-      debit_cents: PACKET_PRICE_CENTS,
-      credit_cents: 0,
-      status: "posted",
-      stripe_session_id: session.id,
-      stripe_payment_intent_id: session.payment_intent || null,
-      stripe_customer_id: session.customer || null,
-      related_packet_id: session.client_reference_id || null,
-      metadata
-    }, { userId: user.id });
+    if(!entry)throw new Error("Verified payment ledger entry was not persisted.");
     res.setHeader("Cache-Control", "no-store, private");
-    return res.json({ ok: true, paid: true, entry, duplicate: entry.duplicate === true });
+    return res.json({ ok: true, paid: true, entry, duplicate:result.duplicate===true });
   } catch (error) {
     console.error("Packet ledger verification failed", error?.type || error?.name || "unknown");
     return res.status(502).json({ ok: false, error: "Payment verification unavailable" });

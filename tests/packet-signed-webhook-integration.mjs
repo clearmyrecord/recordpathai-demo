@@ -50,6 +50,8 @@ async function harness(t,session=baseSession){
   const realSdk=new Stripe("sk_test_OFFLINE_ONLY_NO_NETWORK");
   const rows=new Map();
   const receipts=new Map();
+  const ledgerEntries=new Map();
+  const savedCases=new Map([[caseId,{id:caseId,user_id:userId,packet_status:"reviewed",packet_paid_at:null}]]);
   const writes=[];
   const lookups=[];
   const affiliateCalls=[];
@@ -68,10 +70,31 @@ async function harness(t,session=baseSession){
   };
   const supabaseRest=async(table,request)=>{
     if(table==="packet_payment_webhook_receipts"){
+      if(request.method!=="POST"){
+        const stripeSession=decodeURIComponent(request.query.match(/stripe_session_id=eq\.([^&]+)/)?.[1]||"");
+        return [...receipts.values()].filter(row=>row.stripe_session_id===stripeSession);
+      }
       assert.equal(request.method,"POST");
       assert.match(request.query,/on_conflict=event_id/);
       const body=request.body;
       if(!receipts.has(body.event_id))receipts.set(body.event_id,body);
+      return [];
+    }
+    if(table==="user_ledger_entries"){
+      const stripeSession=decodeURIComponent(request.query.match(/stripe_session_id=eq\.([^&]+)/)?.[1]||"");
+      const row=ledgerEntries.get(stripeSession);
+      return row?[row]:[];
+    }
+    if(table==="saved_cases"&&request.method!=="PATCH"){
+      const row=savedCases.get(caseId);
+      return row&&request.query.includes("user_id=eq."+userId)?[{...row}]:[];
+    }
+    if(table==="saved_cases"&&request.method==="PATCH"){
+      const row=savedCases.get(caseId);
+      if(row&&request.query.includes("user_id=eq."+userId)){
+        Object.assign(row,request.body);
+        return [{...row}];
+      }
       return [];
     }
     if(table!=="packet_fulfillment_jobs")throw Error("Unexpected table "+table);
@@ -94,6 +117,12 @@ async function harness(t,session=baseSession){
     packetDatabaseReady:()=>true,
     verifiedPacketSession,validCaseId,PACKET_PRICE_CENTS,PROFESSIONAL_MAIL_PRODUCT,
     professionalMailing:{reconcile:async(session,res,event)=>{professionalCalls.push({session,event});return res.json({received:true,product:PROFESSIONAL_MAIL_PRODUCT});}},
+    createLedgerEntry:async(entry)=>{
+      if(ledgerEntries.has(entry.stripe_session_id))
+        return {duplicate:true,...ledgerEntries.get(entry.stripe_session_id)};
+      ledgerEntries.set(entry.stripe_session_id,entry);
+      return entry;
+    },
     recordAffiliateCommission:async(...args)=>{affiliateCalls.push(args);},
     voidAffiliateCommission:async()=>{},
     process:{env:{STRIPE_WEBHOOK_SECRET:syntheticSecret}},
@@ -119,7 +148,7 @@ async function harness(t,session=baseSession){
       body:wire});
     return {status:response.status,body:await response.json()};
   }
-  return {send,rows,receipts,writes,lookups,affiliateCalls,professionalCalls,setSession:s=>{current=s;},
+  return {send,rows,receipts,ledgerEntries,savedCases,writes,lookups,affiliateCalls,professionalCalls,setSession:s=>{current=s;},
     failLookup:()=>{failLookup=true;}};
 }
 
@@ -131,6 +160,9 @@ test("cryptographically signed HTTP event creates one paid_hold and zero mail",a
   assert.equal(first.body.product,"record-sealing-packet");
   assert.equal(h.rows.size,1);
   assert.equal(h.receipts.size,1,"genuine HMAC verification must create one private receipt");
+  assert.equal(h.ledgerEntries.size,1,"verified payment is persisted to the account ledger");
+  assert.equal(h.savedCases.get(caseId).packet_status,"paid");
+  assert.ok(h.savedCases.get(caseId).packet_paid_at);
   assert.equal(h.rows.get(sessionId).status,"paid_hold");
   assert.equal(h.rows.get(sessionId).user_id,userId);
   assert.equal(h.rows.get(sessionId).case_id,caseId);
@@ -143,6 +175,7 @@ test("cryptographically signed HTTP event creates one paid_hold and zero mail",a
   assert.equal(replay.body.status,"paid_hold");
   assert.equal(h.rows.size,1,"unique session key prevents duplicate fulfillment");
   assert.equal(h.receipts.size,1,"event ID deduplicates signed acceptance evidence");
+  assert.equal(h.ledgerEntries.size,1,"webhook retries do not duplicate the ledger entry");
   assert.equal(h.writes.length,2,"duplicate delivery is an upsert-ignore, not dispatch");
 });
 
@@ -214,6 +247,8 @@ test("signed $50 digital-only webhook persists a single non-Lob paid packet",asy
   assert.equal(first.body.status,"paid_hold");
   assert.equal(h.rows.size,1);
   assert.equal(h.receipts.size,1);
+  assert.equal(h.ledgerEntries.size,1);
+  assert.equal(h.savedCases.get(caseId).packet_status,"paid");
   const job=h.rows.get(sessionId);
   assert.equal(job.court_fee_cents,0);
   assert.equal(job.payment_method,"digital_only");

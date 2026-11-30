@@ -154,7 +154,7 @@
           throw new Error("Payment not verified for this account");
         sessionStorage.setItem("recordPathStripeCheckoutSessionId", sessionId);
         heading.textContent = "Payment verified. Your packet is unlocked.";
-        description.textContent = "Your $50 packet purchase is verified. Return to download the exact reviewer-approved signed PDF. Any court fee and actual filing are handled separately.";
+        description.textContent = "Your $50 packet purchase is verified. Return to download the exact signed PDF included with your paid packet. Court delivery status is tracked separately.";
         returnLink.href = "packet.html?session_id=" + encodeURIComponent(sessionId) + (result.caseId ? "&caseId=" + encodeURIComponent(result.caseId) : "");
         returnLink.hidden = false;
         // Ledger posting is idempotent and never determines access by itself.
