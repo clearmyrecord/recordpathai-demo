@@ -64,6 +64,9 @@ test("Both checkout-readiness and Stripe session creation REQUIRE server-owned m
   assert.ok(checkout.indexOf("if(!previewConfirmed)")<checkout.indexOf("stripe.checkout.sessions.create("));
   const download=server.split('app.post("/api/packet/download-approved"')[1]?.split('app.post("/api/packet/verify-payment"',1)[0];
   assert.match(download,/verifiedPacketSession\(session,user\.id,caseId\)/);
+  assert.match(download,/\["digital_only","electronic_email"\]\.includes\(session\.metadata\?\.fulfillmentMode\)/);
+  assert.match(download,/session\.livemode===true/);
+  assert.match(download,/fetchExactApprovedPreviewPdf\(\{path:"private\/packets\/"\+caseId\+"\/"\+purchasedSha\+"\.pdf",signedPdfSha:purchasedSha\}\)/);
   assert.match(download,/Content-Disposition[^\n]*attachment/);
 });
 

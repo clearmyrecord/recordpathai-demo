@@ -4220,7 +4220,7 @@ document.addEventListener("DOMContentLoaded", async function () {
           const session=await client.auth.getSession();
           const token=session?.data?.session?.access_token;
           if(!token)throw new Error("Sign in to the account that purchased this packet.");
-          setStatus("Retrieving your paid, reviewer-approved signed packet...");
+          setStatus("Retrieving the exact signed PDF from your verified payment...");
           const endpoint=getCheckoutEndpoint().replace(/\/api\/create-checkout-session$/,"/api/packet/download-approved");
           const response=await fetch(endpoint,{
             method:"POST",cache:"no-store",
@@ -4241,7 +4241,7 @@ document.addEventListener("DOMContentLoaded", async function () {
           document.body.appendChild(link);
           link.click();link.remove();
           setTimeout(function(){URL.revokeObjectURL(url);},5000);
-          setStatus("Your signed, reviewer-approved PDF has been downloaded. Court submission status is tracked separately.");
+          setStatus("Your paid signed PDF has been downloaded. Court submission status is tracked separately.");
         }catch(error){
           const message=error?.message||"Paid packet download failed; no additional payment is necessary.";
           setCheckoutError(message);setStatus(message,"error");
