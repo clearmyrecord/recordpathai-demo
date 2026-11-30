@@ -156,7 +156,9 @@ export function projectElectronicFiling(job = null) {
     email_delivered: delivered,
     court_receipt_confirmed: accepted,
     court_acceptance_confirmed: ["court_decision_pending", "completed"].includes(status),
-    summary: accepted
+    summary: job?.court_acknowledgment_status === "rejected"
+      ? "The Clerk reported that the submission was rejected. Review the court's response before taking further action."
+      : accepted
       ? "The Clerk has acknowledged receipt. The court's filing status and decision are tracked separately."
       : delivered
         ? "The email provider reported delivery. This does not confirm court receipt or acceptance."

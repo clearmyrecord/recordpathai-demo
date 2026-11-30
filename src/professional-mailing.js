@@ -194,7 +194,7 @@ export function registerProfessionalMailing(app,{express,context,rest,config,str
    const c=await owned(req,res,req.params.caseId);if(!c)return;
    const o=await order(c.id);
    if(o&&(o.user_id!==c.attorney_id||o.org_id!==c.org_id))return send(res,403,"Order ownership mismatch.");
-   const emailRows=await rest("court_email_filing_jobs",{query:"?account_type=eq.professional&case_id=eq."+encodeURIComponent(c.id)+"&user_id=eq."+encodeURIComponent(c.attorney_id)+"&limit=1"});
+   const emailRows=electronicSubmissionEnabled(env)?await rest("court_email_filing_jobs",{query:"?account_type=eq.professional&case_id=eq."+encodeURIComponent(c.id)+"&user_id=eq."+encodeURIComponent(c.attorney_id)+"&limit=1"}):[];
    const emailJob=Array.isArray(emailRows)?emailRows[0]:null;
    let ready=false;try{ready=Boolean(o?.status==="approved"&&reviewed(o)&&courtFee(o)===feeForOutcome(c.outcome)&&await enabled(o)&&await alertStorageReady());}catch{}
    const result={ok:true,status:o?.status||"awaiting_independent_review",checkoutReady:ready,serviceFeeCents:PROFESSIONAL_MAIL_SERVICE_CENTS,courtFeeCents:feeForOutcome(c.outcome),lobCheckId:o?.lob_check_id||null,lobLetterId:o?.lob_letter_id||null,electronicFiling:emailJob?projectElectronicFiling(emailJob):null};

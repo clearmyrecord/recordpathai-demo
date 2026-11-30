@@ -525,6 +525,29 @@ app.post("/api/webhooks/resend/court-filing",express.raw({type:"application/json
   }
 });
 
+// Clerk receipt and decisions are recorded by an authorized operator only.
+// Provider delivery remains separate from court receipt or acceptance.
+app.post("/api/operator/court-email-filings/:jobId/acknowledgment",express.json({limit:"4kb"}),async(req,res)=>{
+  if(!requireOperationsKey(req,res))return;
+  const jobId=safe(req.params.jobId),status=req.body?.status;
+  const reference=typeof req.body?.reference==="string"?req.body.reference.trim():"";
+  if(!validCaseId(jobId)||!['received','needs_information','accepted','rejected'].includes(status)||reference.length>120||/[\r\n]/.test(reference))
+    return res.status(400).json({ok:false,error:"Valid court acknowledgment is required."});
+  const jobStatus=status==="received"?"court_receipt_confirmed":status==="needs_information"||status==="rejected"?"additional_information_required":"court_decision_pending";
+  try{
+    const rows=await supabaseRest("court_email_filing_jobs",{method:"PATCH",
+      query:"?id=eq."+encodeURIComponent(jobId)+"&status=in.(submitted_by_email,email_delivered,awaiting_court_acknowledgment,court_receipt_confirmed,additional_information_required,court_decision_pending)",
+      prefer:"return=representation",body:{status:jobStatus,court_acknowledgment_status:status,
+        court_acknowledged_at:new Date().toISOString(),court_acknowledgment_reference:reference||null}});
+    const job=Array.isArray(rows)?rows[0]:null;if(!job)return res.status(409).json({ok:false,error:"No eligible electronic filing job was updated."});
+    await supabaseRest("court_email_filing_events",{method:"POST",query:"?on_conflict=job_id,event_key",
+      prefer:"resolution=ignore-duplicates,return=minimal",body:{job_id:job.id,event_key:"court-ack:"+status+":"+(reference||"no-reference"),
+        status:jobStatus,actor_type:"operator",event_details:{court_acknowledgment_status:status,reference:reference||null}}});
+    return res.json({ok:true,status:jobStatus,court_acknowledgment_status:status,
+      summary:projectElectronicFiling(job).summary});
+  }catch(error){return res.status(503).json({ok:false,error:"Court acknowledgment could not be recorded."});}
+});
+
 app.use(express.json());
  
 // Anonymous Wood County public marketing counters only; no account or case association.
@@ -583,6 +606,12 @@ app.get("/api/packet/filing-status",async(req,res)=>{
     await getSavedCaseReviewFacts(user.id,caseId);
     const identity="case_id=eq."+encodeURIComponent(caseId)+
       "&user_id=eq."+encodeURIComponent(user.id);
+    const electronicJobsPromise=electronicSubmissionEnabled(process.env)?supabaseRest("court_email_filing_jobs",{
+      query:"?account_type=eq.personal&case_id=eq."+encodeURIComponent(caseId)+
+        "&user_id=eq."+encodeURIComponent(user.id)+"&select=id,status,filing_method,court_fee_cents,service_fee_cents,"+
+        "email_provider_message_id,email_submitted_at,email_delivered_at,court_acknowledgment_status,court_acknowledged_at,"+
+        "court_acknowledgment_reference,failure_reason,created_at,updated_at&limit=1"
+    }):Promise.resolve([]);
     const [drafts,reviews,jobs,electronicJobs]=await Promise.all([
       supabaseRest("packet_drafts",{
         query:"?"+identity+"&select=signed_pdf_sha256,signed_pdf_private_path,pdf_pages,private_review_authorized_at&limit=1"
@@ -595,12 +624,7 @@ app.get("/api/packet/filing-status",async(req,res)=>{
         "&select=id,user_id,case_id,status,stripe_session_id,created_at,updated_at,court_fee_cents,payment_method,lob_check_id,lob_letter_id,mailed_at"+
         "&order=created_at.desc&limit=1"
       }),
-      supabaseRest("court_email_filing_jobs",{
-        query:"?account_type=eq.personal&case_id=eq."+encodeURIComponent(caseId)+
-          "&user_id=eq."+encodeURIComponent(user.id)+"&select=id,status,filing_method,court_fee_cents,service_fee_cents,"+
-          "email_provider_message_id,email_submitted_at,email_delivered_at,court_acknowledgment_status,court_acknowledged_at,"+
-          "court_acknowledgment_reference,failure_reason,created_at,updated_at&limit=1"
-      })
+      electronicJobsPromise
     ]);
     const latest=(rows)=>Array.isArray(rows)?rows[0]||null:null;
     const job=latest(jobs);
@@ -631,6 +655,7 @@ app.get("/api/packet/filing-status",async(req,res)=>{
 
 app.post("/api/packet/filing-authorization",express.json({limit:"4kb"}),async(req,res)=>{
   const user=await requireApiUser(req,res);if(!user)return;
+  if(!electronicSubmissionEnabled(process.env))return res.status(503).json({ok:false,error:"Electronic filing is not enabled yet."});
   const caseId=safe(req.body?.case_id);
   if(!validCaseId(caseId)||req.body?.authorized!==true||req.body?.retain_signed_original!==true||
      req.body?.authorization_version!=="wood-no-fee-email-v1")
