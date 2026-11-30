@@ -16,7 +16,7 @@ export async function createPaidSandboxProof({sessionId,bank,auth,request=fetch,
   const fields=new FormData();
   const values={
     bank_account:bank, amount:"100", message:"TEST ONLY - NO REAL PAYMENT",
-    memo:"TEST ONLY", mail_type:"usps_first_class", use_type:"operational",
+    memo:signedFixture ? "SAMPLE-2026" : "TEST ONLY", mail_type:"usps_first_class", use_type:"operational",
     "to[name]":"TEST COURT RECIPIENT","to[address_line1]":"One Courthouse Square",
     "to[address_city]":"Bowling Green","to[address_state]":"OH","to[address_zip]":"43402",
     "from[name]":"RecordPathAI TEST","from[address_line1]":"210 King St",

@@ -13,8 +13,11 @@ export function buildCourtCheckRequest({profileInput,review,from,bankAccount,att
      review.verified_check_payee!==profile.courtFeePayee || !review?.verified_filing_address)
     throw new Error("Human-verified filing check payee and address are required.");
   const amount=Number(approvedCourtFeeCents);
-  if(!Number.isSafeInteger(amount)||amount!==10000||review.approved_court_fee_cents!==amount||review.form_type!=="sealing-conviction"||!String(caseReference||"").trim())
+  if(!Number.isSafeInteger(amount)||amount!==10000||review.approved_court_fee_cents!==amount||review.form_type!=="sealing-conviction")
     throw new Error("Court check amount is not approved.");
+  const caseNumber=typeof caseReference==="string" ? caseReference.trim() : "";
+  if(!caseNumber || caseNumber.length>40 || /[\x00-\x1f\x7f\u2028\u2029]/u.test(caseNumber))
+    throw new Error("The complete case number must fit on the 40-character check memo line.");
   if(!BANK.test(bankAccount||""))throw new Error("Verified Lob bank account ID required.");
   if(!HTTPS.test(attachmentUrl||"")||new URL(attachmentUrl).username||new URL(attachmentUrl).password)
     throw new Error("Private signed court PDF needs a temporary HTTPS attachment URL.");
@@ -35,7 +38,7 @@ export function buildCourtCheckRequest({profileInput,review,from,bankAccount,att
     attachment:attachmentUrl,
     mail_type:"usps_first_class",
     message:"Court filing deposit and attached application",
-    memo:String(caseReference||"Record sealing").slice(0,40),
+    memo:caseNumber,
     use_type:"operational"
   };
 }

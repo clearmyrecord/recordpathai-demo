@@ -94,6 +94,10 @@ test("Lob check builder enforces the approved Wood County payee, amount, memo an
     attachmentPages:2,caseReference:"TEST-001",approvedCourtFeeCents:10000
   };
   assert.equal(buildCourtCheckRequest(payload).amount,100);
+  for(const caseNumber of ["2026 CR 001234-A","A".repeat(40)])
+    assert.equal(buildCourtCheckRequest({...payload,caseReference:" "+caseNumber+" "}).memo,caseNumber);
+  for(const caseReference of [undefined,"  ","A".repeat(41),"2026\nCR-001"])
+    assert.throws(()=>buildCourtCheckRequest({...payload,caseReference}),/case number/i);
   assert.throws(()=>buildCourtCheckRequest({...payload,review:{...review,verified_check_payee:"other"}}),/payee/i);
   assert.throws(()=>buildCourtCheckRequest({...payload,attachmentPages:4}),/court form pages/i);
   assert.throws(()=>buildCourtCheckRequest({...payload,approvedCourtFeeCents:0}),/amount/i);
