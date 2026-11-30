@@ -1385,13 +1385,25 @@
     }
     const composite = getCaseCompositeKey(nextCase);
     if (!composite || !nextCase.caseNumber) return null;
-    const query = supabase.from("saved_cases").select("*").eq("user_id", currentUser.id).eq("case_number", nextCase.caseNumber).is("deleted_at", null);
-    if (nextCase.courtName) query.eq("court_name", nextCase.courtName);
-    if (nextCase.county) query.eq("county", nextCase.county);
-    if (nextCase.caseState) query.eq("case_state", nextCase.caseState);
-    const lookup = await query.order("updated_at", { ascending: false }).limit(1).maybeSingle();
-    if (lookup.error) throw classifySupabaseCaseError(lookup.error, "saved_cases");
-    return lookup.data || null;
+    // The active unique index compares the composite in lower case. A direct
+    // equality lookup can miss the existing row when a user changes case-number
+    // capitalization, then the subsequent insert fails with a duplicate key.
+    // Search only this authenticated user's active rows and match the same
+    // case-insensitive tuple used by that index before deciding to insert.
+    const lower = value => String(value || "").trim().toLowerCase();
+    for (let offset = 0; ; offset += 500) {
+      const lookup = await supabase.from("saved_cases").select("*")
+        .eq("user_id", currentUser.id).is("deleted_at", null)
+        .order("updated_at", { ascending: false }).range(offset, offset + 499);
+      if (lookup.error) throw classifySupabaseCaseError(lookup.error, "saved_cases");
+      const rows = Array.isArray(lookup.data) ? lookup.data : [];
+      const found = rows.find(row => lower(row.case_number) === lower(nextCase.caseNumber) &&
+        lower(row.court_name) === lower(nextCase.courtName || nextCase.court) &&
+        lower(row.county) === lower(nextCase.county) &&
+        lower(row.case_state) === lower(nextCase.caseState));
+      if (found) return found;
+      if (rows.length < 500) return null;
+    }
   }
 
   async function saveCase(caseInput, options = {}) {

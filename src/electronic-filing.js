@@ -45,6 +45,7 @@ const reviewedNoFeeApplication = review => Boolean(
 
 export function determineFilingMethod({
   state, county, courtType, caseId, caseNumber, charges, review,
+  applicantFinalReview = null,
   accountType = "personal", professionalEntitled = false,
   applicantAuthorization = null, requestedMethod = null
 } = {}) {
@@ -63,9 +64,17 @@ export function determineFilingMethod({
     if (!profile.noFeeEmailFiling?.enabled || !profile.noFeeEmailFiling.dispositions.includes(disposition.kind))
       return { supported: false, method: "blocked", disposition: disposition.kind,
         reason: "This disposition is outside the clerk-confirmed no-fee email filing scope." };
-    if (!reviewedNoFeeApplication(review))
+    const finalApplicantReview = accountType === "personal" &&
+      applicantFinalReview?.confirmed === true &&
+      applicantFinalReview?.caseId === caseId &&
+      applicantFinalReview?.formType === "sealing-dismissal" &&
+      applicantFinalReview?.allChargesConfirmed === true &&
+      applicantFinalReview?.noPendingProceedings === true &&
+      /^[a-f0-9]{64}$/.test(String(applicantFinalReview?.signedPdfSha || "")) &&
+      /^[a-f0-9]{64}$/.test(String(applicantFinalReview?.caseSnapshotSha || ""));
+    if (!reviewedNoFeeApplication(review) && !finalApplicantReview)
       return { supported: false, method: "blocked", disposition: disposition.kind, courtFeeCents: 0,
-        reason: "A reviewer must verify no-fee eligibility, all dispositions, the correct application, and required documents." };
+        reason: "Review the complete saved case and exact signed application before checkout." };
     if (requestedMethod && !["electronic", "electronic_email"].includes(requestedMethod))
       return { supported: false, method: "blocked", disposition: disposition.kind, courtFeeCents: 0,
         reason: "Qualifying no-fee cases use the court-confirmed electronic email route." };
