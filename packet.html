@@ -1101,19 +1101,19 @@
               </section>
               <section id="approvedPreviewPanel" aria-label="Watermarked signed packet preview" style="margin-top:18px;padding:18px;border:1px solid #b8c9e8;border-radius:14px;background:#f5f8ff;">
                 <h3 style="margin:0 0 8px;color:#17396d;">Step 2 — Preview Your Actual Application (View Only)</h3>
-                <p style="margin:0 0 14px;line-height:1.5;">This preview shows the <strong>last submitted signed draft</strong>. If you correct or add contact details in Step 1, you must submit a <strong>new signed packet</strong> before the preview will change. After Step 1, view each page of your submitted <strong>draft</strong> with a permanent <strong>PREVIEW ONLY — NOT FOR FILING</strong> watermark. For an eligible Wood County dismissal, review each page and confirm the exact document for digital checkout. <strong>No unwatermarked PDF download is available until Stripe verifies payment.</strong> Court checks and filings remain separate.</p>
+                <p style="margin:0 0 14px;line-height:1.5;">This preview shows the <strong>last submitted signed draft</strong>. If you correct or add contact details in Step 1, you must submit a <strong>new signed packet</strong> before the preview will change. After Step 1, view each page of your submitted <strong>draft</strong> with a permanent <strong>PREVIEW ONLY — NOT FOR FILING</strong> watermark. For an eligible Wood County dismissal, review every page and confirm the exact signed document for independent review. Checkout remains locked until a separate reviewer approves the complete application and no-fee eligibility. <strong>No unwatermarked PDF download is available until Stripe verifies payment.</strong> Court checks and filings remain separate.</p>
                 <button type="button" id="openApprovedPreviewBtn" class="sig-small-btn" style="background:#1b4b9a;color:white;">Reload Signed Application Preview (View Only)</button>
                 <p id="approvedPreviewStatus" role="status" aria-live="polite" style="margin:12px 0;color:#344c74;">Prepare your signed packet in Step 1. Both watermarked pages will appear here automatically.</p>
                 <div id="approvedPreviewPages" hidden style="max-height:520px;overflow:auto;background:#e7edf6;padding:10px;border-radius:9px;" aria-label="Watermarked signed packet pages"></div>
                 <label id="approvedPreviewConsentLabel" hidden style="display:flex;gap:10px;margin-top:14px;line-height:1.5;">
                   <input type="checkbox" id="approvedPreviewConsent" style="margin-top:4px;">
-                  <span>I reviewed every displayed page of my <strong>signed</strong> application, including court, case number and signature. I approve this exact document for the offered packet preparation purchase. This does not authorize court filing or issuing a check.</span>
+                  <span>I reviewed every displayed page of my <strong>signed</strong> application, including the court, case number and signature. I confirm this exact document is ready for independent review. This does not count as reviewer approval or authorize court filing or issuing a check.</span>
                 </label>
-                <button type="button" id="confirmApprovedPreviewBtn" class="sig-small-btn" hidden style="margin-top:10px;">Confirm My Reviewed Pages Before Payment</button>
+                <button type="button" id="confirmApprovedPreviewBtn" class="sig-small-btn" hidden style="margin-top:10px;">Confirm Pages & Request Independent Review</button>
               </section>
               <section id="packetPaymentStep" style="margin-top:18px;">
-                <h3 style="margin:0 0 8px;color:#17396d;">Step 3 — Checkout After Independent Approval</h3>
-                <p style="margin:0 0 12px;color:#526780;line-height:1.5;">After the required review, confirm your signed forms and choose a filing method. Qualifying Wood County dismissed and not-guilty applications can be submitted electronically for the $50 Personal Account service fee and $0 court fee when the live filing safeguards are enabled. Conviction applications requiring a court fee remain physical filings: $50 service fee plus the $100 court fee. Court approval is not guaranteed.</p>
+                <h3 style="margin:0 0 8px;color:#17396d;">Step 3 — Checkout After Independent Review</h3>
+                <p style="margin:0 0 12px;color:#526780;line-height:1.5;">Confirm your signed pages to request independent review. Checkout stays locked until a separate reviewer approves the complete application and verifies no-fee eligibility. After approval, qualifying Wood County dismissed and not-guilty applications can be submitted electronically for the $50 Personal Account service fee and $0 court fee when the live filing safeguards are enabled. Eligible conviction applications requiring a court fee remain physical filings: $50 service fee plus the $100 court fee. Court approval is not guaranteed.</p>
                 <fieldset id="packetDeliveryChoice" style="margin:10px 0 18px;border:1px solid #d6e0ef;border-radius:12px;padding:12px 15px;">
                   <legend style="font-weight:700;color:#17396d;">Choose how your approved packet is fulfilled</legend>
                   <label style="display:block;margin:8px 0;"><input type="radio" name="packetDeliveryMode" value="electronic_email"> Pay and File electronically — qualifying Wood County dismissed and not-guilty cases only; $50 service fee, $0 court fee, no Lob or mailing</label>
@@ -4185,7 +4185,7 @@ document.addEventListener("DOMContentLoaded", async function () {
           const result=await response.json().catch(()=>({}));
           if(!response.ok||result.confirmed!==true)
             throw new Error(result.error||"The packet could not be confirmed. Please reopen it.");
-          if(status)status.textContent="Document confirmed. If checkout is approved, the original PDF will unlock only after verified payment.";
+          if(status)status.textContent="Your page confirmation is recorded. The signed application is awaiting independent review. Checkout remains locked until a separate reviewer approves the complete application and no-fee eligibility.";
           setCheckoutError("");
           try{
             const readiness=await checkServerPacketReadiness(approvedPreviewState.caseId);
@@ -4193,6 +4193,7 @@ document.addEventListener("DOMContentLoaded", async function () {
             if(readiness?.ready===true && pay && !isPacketPaymentComplete()){
               pay.disabled=false;
               pay.textContent=packetCheckoutButtonLabel();
+              if(status)status.textContent="Independent review is complete and this exact packet is confirmed. You may continue to checkout.";
             }
           }catch{
             if(status)status.textContent+=" Checkout opens once the requirements for your saved case are met.";
