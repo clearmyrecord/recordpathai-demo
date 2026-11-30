@@ -6,6 +6,7 @@ import Stripe from "stripe";
 import cors from "cors";
 import path from "path";
 import dns from "node:dns/promises";
+import { PDFDocument } from "pdf-lib";
 import { RECORDWATCH_BILLING, recordwatchPlan, assertRecordwatchStripePrice, billingPeriod, verifyRecordwatchSubscription, paidRecordwatchCheckout, recordwatchEntitled } from "./src/recordwatch-billing.js";
 import { verifiedPacketSession, verifiedRecordwatchSession, safeCheckoutRedirect, assertFixedPacketAmount, PACKET_PRICE_CENTS } from "./src/payment-security.js";
 import { RECORDWATCH_LIFETIME_CENTS, RECORDWATCH_LIFETIME_PRICE_ENV, assertRecordwatchLifetimePrice, paidRecordwatchLifetimeCheckout, lifetimeCaseEntitled, lifetimeCasePurchaseAvailable, lifetimePurchaseGeneration } from "./src/recordwatch-lifetime.js";
@@ -19,7 +20,7 @@ import { registerAffiliatePayoutRoutes } from "./src/affiliate-payout-service.js
 import { canonicalSmsPhone, validSmsPhone, validAlertEmail, reminderForDate, neutralAlertContent, isPremiumAlertAllowed, validTwilioWebhookSignature, STOP_WORDS } from "./src/recordwatch-alerts.js";
 import { providerReadiness, sendPremiumEmail, sendPremiumSms } from "./src/recordwatch-alert-dispatch.js";
 import { alertKindEnabled, packetFollowupsForCase, recentVerifiedCourtEvent } from "./src/recordwatch-supplemental-alerts.js";
-import { timingSafeEqual, createHash, randomBytes } from "node:crypto";
+import { timingSafeEqual, createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { buildCourtCheckRequest, buildCourtLetterRequest, requireLobLiveDispatch } from "./src/lob-checks.js";
 import { findCourtProfile, courtFilingPlan } from "./src/court-profiles.js";
 import {
@@ -32,6 +33,9 @@ import { renderWatermarkedPreviewPage, confirmedPreviewMatches, MAX_PREVIEW_PAGE
 import { verifyLivePacketPaymentForLob } from "./src/lob-dispatch-payment-guard.js";
 import { validateOfficialPdfSource, readBoundedPdfResponse } from "./src/pdf-source-security.js";
 import { runJurisdictionSearch } from "./tools/court-search-core.js";
+import { classifyVerifiedDisposition, determineFilingMethod, verifyFilingPayment, electronicSubmissionEnabled, projectElectronicFiling } from "./src/electronic-filing.js";
+import { sendWoodCourtFilingEmail } from "./src/court-email-dispatch.js";
+import { verifyResendWebhook, mapResendDeliveryEvent } from "./src/resend-webhook.js";
 
 const app = express();
 const port = process.env.PORT || 8080;
@@ -60,6 +64,130 @@ app.use(cors({
 // The already-configured RecordWatch destination has its own signing secret;
 // both paths must independently verify the signature before calling this routine.
 // A completed payment creates paid_hold only. Never dispatch a Lob check here.
+async function sendPaidPersonalElectronicFiling(session,fulfillmentJob){
+  if(session?.metadata?.fulfillmentMode!=="electronic_email"||
+     !electronicSubmissionEnabled(process.env))return {sent:false,reason:"electronic_filing_disabled"};
+  const userId=session.metadata.userId,caseId=session.metadata.saved_case_id;
+  if(!validCaseId(userId)||!validCaseId(caseId))throw new Error("Invalid electronic filing owner or case");
+  const current=await stripe.checkout.sessions.retrieve(session.id,{expand:["payment_intent.latest_charge"]});
+  const paymentIntent=current?.payment_intent,charge=paymentIntent?.latest_charge;
+  if(!verifyFilingPayment(current,{userId,caseId,expectedAmountCents:5000,expectedLiveMode:true})||
+     paymentIntent?.status!=="succeeded"||paymentIntent?.amount!==5000||paymentIntent?.amount_received!==5000||
+     charge?.paid!==true||charge?.status!=="succeeded"||charge?.amount_refunded!==0||
+     charge?.refunded===true||charge?.disputed===true)
+    throw new Error("Filing payment is not current, successful, and refundable-free");
+  const authRows=await supabaseRest("applicant_filing_authorizations",{
+    query:"?account_type=eq.personal&user_id=eq."+encodeURIComponent(userId)+"&case_id=eq."+encodeURIComponent(caseId)+"&revoked_at=is.null&limit=1"
+  });
+  const authorization=Array.isArray(authRows)?authRows[0]:null;
+  if(!authorization||authorization.authorized_by!==userId||authorization.authorization_scope!=="submit_to_court"||
+     authorization.statement_version!=="wood-no-fee-email-v1"||authorization.retained_signed_original!==true)
+    throw new Error("Current applicant filing authorization is required");
+  const release=await packetReleaseStatus(userId,caseId,"electronic");
+  if(!release.ready||release.fulfillmentMode!=="electronic_email")throw new Error("Current electronic filing review is not ready");
+  const preview=await approvedPreviewForCase(userId,caseId);
+  if(!await previewHasConfirmation(userId,caseId,preview))throw new Error("Applicant preview confirmation is missing");
+  const facts=await getSavedCaseReviewFacts(userId,caseId);
+  const reviewRows=await supabaseRest("packet_releases",{
+    query:"?user_id=eq."+encodeURIComponent(userId)+"&case_id=eq."+encodeURIComponent(caseId)+"&limit=1"
+  });
+  const review=Array.isArray(reviewRows)?reviewRows[0]:null;
+  const disposition=classifyVerifiedDisposition(facts.charges);
+  const method=determineFilingMethod({state:facts.savedCase.case_state,county:facts.savedCase.county,
+    courtType:facts.savedCase.court_type,caseId,caseNumber:facts.savedCase.case_number,
+    charges:facts.charges,review,accountType:"personal",
+    applicantAuthorization:{confirmed:true,caseId,authorizedAt:authorization.authorized_at,scope:authorization.authorization_scope},
+    requestedMethod:"electronic_email"});
+  if(!method.supported||method.method!=="electronic_email"||method.courtFeeCents!==0||
+     !["dismissed","not_guilty"].includes(disposition.kind))throw new Error("Central filing method policy rejected the case");
+  const config=supabaseRestConfig();
+  const sourceResponse=await fetch(config.url+"/storage/v1/object/packet-documents/"+preview.path,{
+    headers:{apikey:config.key,Authorization:"Bearer "+config.key},signal:AbortSignal.timeout(20000),redirect:"error"
+  });
+  if(!sourceResponse.ok)throw new Error("Private final application could not be read");
+  const sourceBytes=Buffer.from(await sourceResponse.arrayBuffer());
+  if(sourceBytes.length>8388608||createHash("sha256").update(sourceBytes).digest("hex")!==preview.signedPdfSha)
+    throw new Error("Private final application did not match its approved digest");
+  const sourcePdf=await PDFDocument.load(sourceBytes,{throwOnInvalidObject:true});
+  if(sourcePdf.getPageCount()!==2)throw new Error("Wood County application must contain exactly the two approved filing pages");
+  const documents=[];
+  for(let index=0;index<2;index++){
+    const pageDoc=await PDFDocument.create();
+    const [page]=await pageDoc.copyPages(sourcePdf,[index]);pageDoc.addPage(page);
+    const bytes=Buffer.from(await pageDoc.save());
+    documents.push({kind:index===0?"application":"address_verification",bytes,
+      sha256:createHash("sha256").update(bytes).digest("hex"),watermarked:false,
+      caseNumberPresent:true,caseNumber:facts.savedCase.case_number});
+  }
+  const pagesCheck=await (async()=>{
+    const {getDocument}=await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const parsed=[];
+    for(const doc of documents){
+      const pdf=await getDocument({data:new Uint8Array(doc.bytes),useSystemFonts:true,isEvalSupported:false}).promise;
+      try{const page=await pdf.getPage(1);const text=await page.getTextContent();parsed.push(text.items.map(x=>String(x.str||"")).join(" "));}
+      finally{await pdf.destroy();}
+    }
+    const normalizedCase=String(facts.savedCase.case_number).replace(/\s+/g,"").toLowerCase();
+    return parsed.length===2&&parsed.every(text=>text.replace(/\s+/g,"").toLowerCase().includes(normalizedCase))&&
+      isOfficialWoodDismissalFormPair(parsed);
+  })();
+  if(!pagesCheck)throw new Error("Final documents do not contain the reviewed case number and official two-form pair");
+  const jobId=randomUUID();
+  const documentRefs=[];
+  for(const doc of documents){
+    const objectPath="private/electronic-filings/"+caseId+"/"+jobId+"/"+doc.kind+"-"+doc.sha256+".pdf";
+    const saved=await fetch(config.url+"/storage/v1/object/packet-documents/"+objectPath,{
+      method:"POST",headers:{apikey:config.key,Authorization:"Bearer "+config.key,
+        "Content-Type":"application/pdf","x-upsert":"false"},body:doc.bytes,signal:AbortSignal.timeout(20000)
+    });
+    if(!saved.ok)throw new Error("Private final document storage failed");
+    documentRefs.push({kind:doc.kind,private_path:objectPath,sha256:doc.sha256,watermarked:false,
+      case_number_present:true,case_number:facts.savedCase.case_number});
+  }
+  const now=new Date().toISOString();
+  const jobRows=await supabaseRest("court_email_filing_jobs",{
+    method:"POST",query:"?on_conflict=account_type,case_id",
+    prefer:"resolution=ignore-duplicates,return=representation",
+    body:{id:jobId,account_type:"personal",user_id:userId,case_id:caseId,
+      court_profile_id:"oh-wood-common-pleas",jurisdiction:{state:"OH",county:"Wood",court:"Court of Common Pleas"},
+      case_number:facts.savedCase.case_number,disposition:disposition.kind,
+      status:"ready_for_electronic_filing",court_fee_cents:0,service_fee_cents:5000,mailing_fee_cents:0,
+      applicant_authorized_by:userId,applicant_authorized_at:authorization.authorized_at,
+      authorization_scope:"submit_to_court",authorization_version:authorization.statement_version,
+      authorization_evidence:{authorization_id:authorization.id,retained_signed_original:true},
+      stripe_session_id:current.id,stripe_verified_at:now,final_document_refs:documentRefs,
+      fulfillment_job_id:fulfillmentJob?.id||null}
+  });
+  let job=Array.isArray(jobRows)?jobRows[0]:null;
+  if(!job){const existing=await supabaseRest("court_email_filing_jobs",{
+    query:"?account_type=eq.personal&case_id=eq."+encodeURIComponent(caseId)+"&limit=1"});job=Array.isArray(existing)?existing[0]:null;}
+  if(!job||job.case_id!==caseId||job.user_id!==userId||job.stripe_session_id!==current.id)
+    throw new Error("Electronic filing job was not durably recorded");
+  if(job.status!=="ready_for_electronic_filing")return {sent:false,status:job.status,duplicate:true};
+  const claimed=await supabaseRest("rpc/claim_court_email_filing",{method:"POST",body:{p_job_id:job.id}});
+  if(!Array.isArray(claimed)||claimed.length!==1)return {sent:false,status:job.status,duplicate:true};
+  try{
+    const receipt=await sendWoodCourtFilingEmail({jobId:job.id,caseNumber:facts.savedCase.case_number,documents,env:process.env});
+    const saved=await supabaseRest("court_email_filing_jobs",{
+      method:"PATCH",query:"?id=eq."+encodeURIComponent(job.id)+"&status=eq.electronic_submission_pending",
+      prefer:"return=representation",body:{status:"submitted_by_email",email_provider_message_id:receipt.id,
+        email_submitted_at:new Date().toISOString(),court_acknowledgment_status:"pending"}
+    });
+    if(!Array.isArray(saved)||saved.length!==1)throw new Error("Submission receipt was not durably stored");
+    await supabaseRest("court_email_filing_events",{method:"POST",body:{job_id:job.id,
+      event_key:"resend:"+receipt.id,status:"submitted_by_email",actor_type:"provider",
+      provider_event_id:receipt.id,event_details:{provider:"resend",document_count:2}}});
+    return {sent:true,status:"submitted_by_email",messageId:receipt.id};
+  }catch(error){
+    await supabaseRest("court_email_filing_jobs",{
+      method:"PATCH",query:"?id=eq."+encodeURIComponent(job.id)+"&status=eq.electronic_submission_pending",
+      body:{status:"submission_failed",failure_reason:"email_provider_or_receipt_persistence_failed",
+        retry_history:[...(job.retry_history||[]),{attempted_at:new Date().toISOString(),result:"reconcile_required"}]}
+    }).catch(()=>{});
+    throw error;
+  }
+}
+
 async function reconcilePaidPacketCheckout(session,res,verifiedEvent){
   // This receipt is created exclusively after Stripe SDK HMAC verification
   // in either webhook route. A fabricated or sandbox event never qualifies.
@@ -90,10 +218,10 @@ async function reconcilePaidPacketCheckout(session,res,verifiedEvent){
     const fee=Number(current.metadata.courtFeeCents||0);
     const method=current.metadata.fulfillmentMode||"";
     if(!Number.isSafeInteger(fee)||fee<0||
-       !["lob_check","court_online","no_fee","digital_only"].includes(method) ||
+       !["lob_check","court_online","no_fee","digital_only","electronic_email"].includes(method) ||
        (method==="lob_check" && fee===0) ||
        (method==="no_fee" && fee!==0) ||
-       (method==="digital_only" && (fee!==0 || current.amount_total!==PACKET_PRICE_CENTS)))
+       ((method==="digital_only"||method==="electronic_email") && (fee!==0 || current.amount_total!==PACKET_PRICE_CENTS)))
       return res.status(400).json({ok:false,error:"Court-fee settlement metadata missing."});
     await supabaseRest("packet_fulfillment_jobs",{
       method:"POST",query:"?on_conflict=stripe_session_id",
@@ -123,7 +251,10 @@ async function reconcilePaidPacketCheckout(session,res,verifiedEvent){
     });
     // Court deposit is passed to the court, not an affiliate commission base.
     await recordAffiliateCommission(current,"packet_preparation",owner,PACKET_PRICE_CENTS);
-    return res.json({received:true,product:"record-sealing-packet",status:"paid_hold"});
+    let electronic=null;
+    if(method==="electronic_email")electronic=await sendPaidPersonalElectronicFiling(current,hold);
+    return res.json({received:true,product:"record-sealing-packet",
+      status:electronic?.status||"paid_hold",electronic_submission:Boolean(electronic?.sent)});
   }catch(error){
     console.warn("Stripe packet reconciliation unavailable",error?.name||"unknown");
     return res.status(503).json({ok:false,error:"Stripe payment or private fulfillment queue unavailable; delivery will retry."});
@@ -359,6 +490,64 @@ app.post("/api/packet/sandbox-stripe-webhook",express.raw({type:"application/jso
   return reconcileSandboxProof(object.id,res,event.id);
 });
 
+app.post("/api/webhooks/resend/court-filing",express.raw({type:"application/json",limit:"256kb"}),async(req,res)=>{
+  const secret=process.env.RESEND_COURT_FILING_WEBHOOK_SECRET||"";
+  const headers={"svix-id":req.get("svix-id"),"svix-timestamp":req.get("svix-timestamp"),"svix-signature":req.get("svix-signature")};
+  if(!secret||!verifyResendWebhook(req.body,headers,secret))
+    return res.status(400).json({ok:false,error:"Invalid or expired Resend webhook signature."});
+  let event;
+  try{event=JSON.parse(req.body.toString("utf8"));}catch{return res.status(400).json({ok:false,error:"Invalid provider event."});}
+  const target=mapResendDeliveryEvent(event?.type);
+  if(!target)return res.json({received:true,ignored:true});
+  const messageId=String(event?.data?.email_id||event?.data?.id||"");
+  if(!/^[-a-z0-9]{8,200}$/i.test(messageId))return res.status(400).json({ok:false,error:"Provider message reference is invalid."});
+  try{
+    const rows=await supabaseRest("court_email_filing_jobs",{
+      query:"?email_provider_message_id=eq."+encodeURIComponent(messageId)+"&select=id,status,email_delivered_at&limit=1"
+    });
+    const job=Array.isArray(rows)?rows[0]:null;
+    if(!job)return res.json({received:true,unmatched:true});
+    const eventId=safe(headers["svix-id"]);
+    await supabaseRest("court_email_filing_events",{method:"POST",query:"?on_conflict=job_id,event_key",
+      prefer:"resolution=ignore-duplicates,return=minimal",body:{job_id:job.id,event_key:"resend-event:"+eventId,
+        status:target,actor_type:"provider",provider_event_id:messageId,
+        event_details:{provider:"resend",event_type:event.type}}});
+    const body=target==="email_delivered"
+      ? {status:"email_delivered",email_delivered_at:job.email_delivered_at||new Date().toISOString()}
+      : target==="submission_failed"
+        ? {status:"submission_failed",failure_reason:"email_provider_reported_non_delivery"}
+        : {status:"submitted_by_email"};
+    await supabaseRest("court_email_filing_jobs",{method:"PATCH",
+      query:"?id=eq."+encodeURIComponent(job.id)+"&status=in.(submitted_by_email,email_delivered,awaiting_court_acknowledgment)",body});
+    return res.json({received:true});
+  }catch{
+    return res.status(503).json({ok:false,error:"Provider delivery event could not be recorded."});
+  }
+});
+
+// Clerk receipt and decisions are recorded by an authorized operator only.
+// Provider delivery remains separate from court receipt or acceptance.
+app.post("/api/operator/court-email-filings/:jobId/acknowledgment",express.json({limit:"4kb"}),async(req,res)=>{
+  if(!requireOperationsKey(req,res))return;
+  const jobId=safe(req.params.jobId),status=req.body?.status;
+  const reference=typeof req.body?.reference==="string"?req.body.reference.trim():"";
+  if(!validCaseId(jobId)||!['received','needs_information','accepted','rejected'].includes(status)||reference.length>120||/[\r\n]/.test(reference))
+    return res.status(400).json({ok:false,error:"Valid court acknowledgment is required."});
+  const jobStatus=status==="received"?"court_receipt_confirmed":status==="needs_information"||status==="rejected"?"additional_information_required":"court_decision_pending";
+  try{
+    const rows=await supabaseRest("court_email_filing_jobs",{method:"PATCH",
+      query:"?id=eq."+encodeURIComponent(jobId)+"&status=in.(submitted_by_email,email_delivered,awaiting_court_acknowledgment,court_receipt_confirmed,additional_information_required,court_decision_pending)",
+      prefer:"return=representation",body:{status:jobStatus,court_acknowledgment_status:status,
+        court_acknowledged_at:new Date().toISOString(),court_acknowledgment_reference:reference||null}});
+    const job=Array.isArray(rows)?rows[0]:null;if(!job)return res.status(409).json({ok:false,error:"No eligible electronic filing job was updated."});
+    await supabaseRest("court_email_filing_events",{method:"POST",query:"?on_conflict=job_id,event_key",
+      prefer:"resolution=ignore-duplicates,return=minimal",body:{job_id:job.id,event_key:"court-ack:"+status+":"+(reference||"no-reference"),
+        status:jobStatus,actor_type:"operator",event_details:{court_acknowledgment_status:status,reference:reference||null}}});
+    return res.json({ok:true,status:jobStatus,court_acknowledgment_status:status,
+      summary:projectElectronicFiling(job).summary});
+  }catch(error){return res.status(503).json({ok:false,error:"Court acknowledgment could not be recorded."});}
+});
+
 app.use(express.json());
  
 // Anonymous Wood County public marketing counters only; no account or case association.
@@ -417,7 +606,13 @@ app.get("/api/packet/filing-status",async(req,res)=>{
     await getSavedCaseReviewFacts(user.id,caseId);
     const identity="case_id=eq."+encodeURIComponent(caseId)+
       "&user_id=eq."+encodeURIComponent(user.id);
-    const [drafts,reviews,jobs]=await Promise.all([
+    const electronicJobsPromise=electronicSubmissionEnabled(process.env)?supabaseRest("court_email_filing_jobs",{
+      query:"?account_type=eq.personal&case_id=eq."+encodeURIComponent(caseId)+
+        "&user_id=eq."+encodeURIComponent(user.id)+"&select=id,status,filing_method,court_fee_cents,service_fee_cents,"+
+        "email_provider_message_id,email_submitted_at,email_delivered_at,court_acknowledgment_status,court_acknowledged_at,"+
+        "court_acknowledgment_reference,failure_reason,created_at,updated_at&limit=1"
+    }):Promise.resolve([]);
+    const [drafts,reviews,jobs,electronicJobs]=await Promise.all([
       supabaseRest("packet_drafts",{
         query:"?"+identity+"&select=signed_pdf_sha256,signed_pdf_private_path,pdf_pages,private_review_authorized_at&limit=1"
       }),
@@ -428,14 +623,17 @@ app.get("/api/packet/filing-status",async(req,res)=>{
         query:"?"+identity+
         "&select=id,user_id,case_id,status,stripe_session_id,created_at,updated_at,court_fee_cents,payment_method,lob_check_id,lob_letter_id,mailed_at"+
         "&order=created_at.desc&limit=1"
-      })
+      }),
+      electronicJobsPromise
     ]);
     const latest=(rows)=>Array.isArray(rows)?rows[0]||null:null;
     const job=latest(jobs);
+    const electronicJob=latest(electronicJobs);
     const timeline=projectPacketFulfillment({
       draft:latest(drafts),review:latest(reviews),job
     });
     if(job&&(job.user_id!==user.id||job.case_id!==caseId))throw Error("Order scope mismatch");
+    if(electronicJob&&(electronicJob.user_id!==user.id||electronicJob.case_id!==caseId))throw Error("Electronic filing scope mismatch");
     const mailingTracking=req.query?.live==="1"?await checkConsumerTracking(timeline,job,{stripe}):consumerTrackingSnapshot(timeline);
     if(req.query?.live==="1")await getSavedCaseReviewFacts(user.id,caseId);
     res.setHeader("Cache-Control","no-store, private");
@@ -446,11 +644,47 @@ app.get("/api/packet/filing-status",async(req,res)=>{
         generated_at:latest(drafts)?.private_review_authorized_at||null,
         page_count:latest(drafts)?.pdf_pages||null,
         paid_download_job:timeline.packet_payment_verified&&/^cs_live_[A-Za-z0-9]+$/.test(latest(jobs)?.stripe_session_id||"")?latest(jobs).id:null
-      },note:"Lob mail delivery is not proof of court filing or sealing approval."});
+      },electronic_filing:projectElectronicFiling(electronicJob),
+      note:"Email delivery, court receipt, filing acceptance, and sealing decisions are distinct statuses."});
   }catch(error){
     console.warn("Private packet filing status unavailable",error?.name||"unknown");
     return res.status(503).json({ok:false,
       error:"Filing status cannot be verified. No charge or mailing was created by this request."});
+  }
+});
+
+app.post("/api/packet/filing-authorization",express.json({limit:"4kb"}),async(req,res)=>{
+  const user=await requireApiUser(req,res);if(!user)return;
+  if(!electronicSubmissionEnabled(process.env))return res.status(503).json({ok:false,error:"Electronic filing is not enabled yet."});
+  const caseId=safe(req.body?.case_id);
+  if(!validCaseId(caseId)||req.body?.authorized!==true||req.body?.retain_signed_original!==true||
+     req.body?.authorization_version!=="wood-no-fee-email-v1")
+    return res.status(400).json({ok:false,error:"Explicit case-specific filing authorization and signed-original retention confirmation are required."});
+  try{
+    const facts=await getSavedCaseReviewFacts(user.id,caseId);
+    const profile=findCourtProfile({state:facts.savedCase.case_state,county:facts.savedCase.county,courtType:facts.savedCase.court_type});
+    const disposition=classifyVerifiedDisposition(facts.charges);
+    if(profile?.id!=="oh-wood-common-pleas"||!facts.savedCase.case_number||
+       !["dismissed","not_guilty"].includes(disposition.kind)||
+       expectedFormType(facts.savedCase,facts.charges)!=="sealing-dismissal")
+      return res.status(409).json({ok:false,error:"Only a saved Wood County no-fee dismissal or not-guilty application can be authorized for email filing."});
+    const draft=await savedDraftPreviewForCase(user.id,caseId);
+    const now=new Date().toISOString();
+    const rows=await supabaseRest("applicant_filing_authorizations",{
+      method:"POST",query:"?on_conflict=account_type,case_id",
+      prefer:"resolution=merge-duplicates,return=representation",
+      body:{account_type:"personal",user_id:user.id,case_id:caseId,authorized_by:user.id,
+        authorization_scope:"submit_to_court",statement_version:"wood-no-fee-email-v1",
+        retained_signed_original:true,client_authorization_retained:false,authorized_at:now,
+        revoked_at:null}
+    });
+    if(!Array.isArray(rows)||!rows[0]||rows[0].user_id!==user.id||rows[0].case_id!==caseId||rows[0].revoked_at)
+      throw new Error("Applicant authorization could not be persisted");
+    res.setHeader("Cache-Control","no-store, private");
+    return res.json({ok:true,authorized:true,case_id:caseId,authorized_at:now});
+  }catch(error){
+    console.warn("Court filing authorization failed",error?.name||"unknown");
+    return res.status(503).json({ok:false,error:"Filing authorization could not be saved. No court submission was made."});
   }
 });
 
@@ -459,7 +693,7 @@ app.get("/api/packet/checkout-readiness",async(req,res)=>{
   if(!user)return;
   const caseId=safe(req.query.case_id);
   if(!validCaseId(caseId))return res.status(400).json({ok:false,error:"Saved case ID required."});
-  const deliveryMode=req.query.delivery==="digital"?"digital":"mail";
+  const deliveryMode=req.query.delivery==="electronic"?"electronic":req.query.delivery==="digital"?"digital":"mail";
   const result=await packetReleaseStatus(user.id,caseId,deliveryMode);
   let confirmed=false;
   if(result.ready){
@@ -605,6 +839,7 @@ app.post("/api/operator/packet/release",async(req,res)=>{
       "final_discharge_verified","statutory_exclusions_reviewed",
       "filing_instructions_verified","exact_court_form_verified",
       "applicant_signature_verified","filing_authorization_verified",
+      "no_pending_proceedings_verified","no_fee_eligibility_verified",
       "accepted_fee_waiver","fee_waiver_evidence","approved_court_fee_cents",
       "fee_payment_method","verified_check_payee","verified_filing_address",
       "reviewer_evidence_links"
@@ -1840,6 +2075,10 @@ async function packetReleaseStatus(userId,caseId,deliveryMode="mail") {
       query:"?case_id=eq."+encodeURIComponent(caseId)+"&user_id=eq."+encodeURIComponent(userId)+"&limit=1"
     });
     const review=Array.isArray(rows)?rows[0]:null;
+    const authorizations=deliveryMode==="electronic"?await supabaseRest("applicant_filing_authorizations",{
+      query:"?account_type=eq.personal&case_id=eq."+encodeURIComponent(caseId)+"&user_id=eq."+encodeURIComponent(userId)+"&revoked_at=is.null&limit=1"
+    }):[];
+    const filingAuthorization=Array.isArray(authorizations)?authorizations[0]:null;
     // An absent release is normal after the applicant submits the signed PDF.
     // Check the actual saved draft before implying case details have changed.
     // The customer-dismissal digital exception below remains unchanged.
@@ -1855,7 +2094,7 @@ async function packetReleaseStatus(userId,caseId,deliveryMode="mail") {
       }
     }
     const runtime={
-      stripeLiveEnabled:(deliveryMode==="digital"
+      stripeLiveEnabled:(deliveryMode==="digital"||deliveryMode==="electronic"
         ? digitalCheckoutConfigured()
         : process.env.RECORDPATH_LIVE_PACKET_CHECKOUT==="true") &&
         (process.env.STRIPE_SECRET_KEY||"").startsWith("sk_live_"),
@@ -1865,11 +2104,18 @@ async function packetReleaseStatus(userId,caseId,deliveryMode="mail") {
       lobLettersEnabled:review?.fee_payment_method==="no_fee" && lobLetterDispatchConfigured() &&
         (await supabaseRest("packet_dispatch_controls",{query:"?id=eq.true&select=live_dispatch_enabled"}))
           ?.[0]?.live_dispatch_enabled===true,
-      onlineCourtPaymentVerified:false
+      onlineCourtPaymentVerified:false,
+      electronicFilingEnabled:deliveryMode==="electronic" && electronicSubmissionEnabled(process.env),
+      applicantFilingAuthorizationVerified:Boolean(filingAuthorization?.authorization_scope==="submit_to_court" && filingAuthorization?.authorized_by===userId),
+      physicallySignedOriginalAttested:filingAuthorization?.retained_signed_original===true
     };
     if(!review && customerDismissalReviewAllowed(facts)){
       if(deliveryMode==="mail")return {ready:false,missing:[
         "Court mailing is on hold for this dismissal. Select digital delivery for the $50 packet. The court fee is $0."
+      ],quote:quotePacketPricing({state:facts.savedCase.case_state,county:facts.savedCase.county,
+        courtType:facts.savedCase.court_type,formType:"sealing-dismissal"})};
+      if(deliveryMode==="electronic")return {ready:false,missing:[
+        "Electronic filing requires independent approval of the complete application and no-fee eligibility before checkout."
       ],quote:quotePacketPricing({state:facts.savedCase.case_state,county:facts.savedCase.county,
         courtType:facts.savedCase.court_type,formType:"sealing-dismissal"})};
       const draft=await savedDraftPreviewForCase(userId,caseId);
@@ -4235,7 +4481,8 @@ app.post("/api/create-checkout-session", async (req, res) => {
     if (!isUuid(savedCaseId)) {
       return res.status(400).json({ error: "Save your case to your account before checkout" });
     }
-    const deliveryMode=req.body?.fulfillment_mode==="digital_only"?"digital":"mail";
+    const requestedFulfillment=req.body?.fulfillment_mode;
+    const deliveryMode=requestedFulfillment==="electronic_email"?"electronic":requestedFulfillment==="digital_only"?"digital":"mail";
     const release=await packetReleaseStatus(checkoutUser.id,savedCaseId,deliveryMode);
     if(!release.ready){
       return res.status(409).json({
@@ -4299,7 +4546,7 @@ app.post("/api/create-checkout-session", async (req, res) => {
     // Court fee is an earmarked pass-through line item, not preparation revenue.
     // The review-only Ohio guard above prevents collecting the $100 until the
     // actual filing and disbursement workflow is verified and approved.
-    if (release.fulfillmentMode!=="digital_only" && quote.courtFeeCents > 0 && quote.canCollect === true) {
+    if (release.fulfillmentMode!=="digital_only"&&release.fulfillmentMode!=="electronic_email" && quote.courtFeeCents > 0 && quote.canCollect === true) {
       lineItems.push({
         quantity: 1,
         price_data: {
@@ -4327,7 +4574,7 @@ app.post("/api/create-checkout-session", async (req, res) => {
         productType: "record-sealing-packet",
         orderId: internalOrderId,
         serviceFeeCents: String(PACKET_PRICE_CENTS),
-        courtFeeCents: String(release.fulfillmentMode==="digital_only" ? 0 : (quote.canCollect && quote.courtFeeCents > 0 ? quote.courtFeeCents : 0)),
+        courtFeeCents: String(["digital_only","electronic_email"].includes(release.fulfillmentMode) ? 0 : (quote.canCollect && quote.courtFeeCents > 0 ? quote.courtFeeCents : 0)),
         courtProfileId:String(release.profileId||""),
         signedPdfSha:release.signedPdfSha,
         fulfillmentMode:String(release.fulfillmentMode||""),

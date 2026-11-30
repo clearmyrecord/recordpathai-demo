@@ -7,6 +7,11 @@
  const payment={recorded:"Payment recorded",verified:"Current Stripe payment verified",not_verified:"Payment not currently verified — contact support",unavailable:"Current payment verification unavailable",not_recorded:"No verified payment recorded"};
  function label(data){
   if(!data)return "Status unavailable";
+  const e=data.electronic_filing;
+  if(e&&e.status){
+   const labels={application_prepared:"Application prepared",awaiting_payment_or_authorization:"Awaiting payment or authorization",ready_for_electronic_filing:"Ready for electronic filing",electronic_submission_pending:"Electronic submission pending",submitted_by_email:"Submitted by email",email_delivered:"Email delivered",awaiting_court_acknowledgment:"Awaiting court acknowledgment",court_receipt_confirmed:"Court receipt confirmed",additional_information_required:"Additional information required",submission_failed:"Submission failed",court_decision_pending:"Court decision pending",completed:"Completed"};
+   return labels[e.status]||"Electronic filing status unavailable";
+  }
   const t=data.mailing_tracking||{};
   if(t.providerStatus==="checked"){
    if(t.latestEvent?.name)return "Lob: "+t.latestEvent.name;
@@ -21,6 +26,23 @@
   target.replaceChildren();
   if(!data){add(target,"p","Mailing status unavailable. Do not purchase another packet to refresh tracking.");return;}
   const t=data.mailing_tracking||{};
+  const electronic=data.electronic_filing;
+  if(electronic&&electronic.status){
+   add(target,"h4","Wood County electronic filing");
+   const current=add(target,"p",label(data)+" — "+(electronic.summary||""));current.setAttribute("role","status");
+   const filingSteps=add(target,"div","");filingSteps.className="recordwatch-fulfillment-steps";
+   const entries=[
+    ["Application prepared",["awaiting_payment_or_authorization","ready_for_electronic_filing","electronic_submission_pending","submitted_by_email","email_delivered","awaiting_court_acknowledgment","court_receipt_confirmed","additional_information_required","court_decision_pending","completed"].includes(electronic.status)],
+    ["Payment or subscription authorization verified",["ready_for_electronic_filing","electronic_submission_pending","submitted_by_email","email_delivered","awaiting_court_acknowledgment","court_receipt_confirmed","additional_information_required","court_decision_pending","completed"].includes(electronic.status)],
+    ["Submitted by email",["submitted_by_email","email_delivered","awaiting_court_acknowledgment","court_receipt_confirmed","additional_information_required","court_decision_pending","completed"].includes(electronic.status)],
+    ["Email delivered",Boolean(electronic.email_delivered)],
+    ["Court receipt confirmed",Boolean(electronic.court_receipt_confirmed)],
+    ["Court acceptance / decision",Boolean(electronic.court_acceptance_confirmed)]
+   ];
+   for(const [name,done] of entries){const row=add(filingSteps,"div","");row.className="recordwatch-fulfillment-stage "+(done?"complete":"pending");add(row,"strong",name+" · "+(done?"Recorded":"Pending"));}
+   const ref=el("recordwatchFilingReference");if(ref)ref.textContent="Email delivery is not proof of court receipt, filing acceptance, or record sealing.";
+   return;
+  }
   const details=add(target,"div","");details.className="consumer-mail-tracking-grid";
   const field=(k,v)=>{const el=add(details,"div","");add(el,"strong",k);add(el,"span",v);};
   field("Payment",payment[t.paymentCheck]||"Unavailable");

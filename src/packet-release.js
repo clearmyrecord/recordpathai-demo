@@ -53,8 +53,9 @@ export function expectedFormType(savedCase,charges=[]) {
 }
 export function evaluatePacketRelease({userId,caseId,savedCase,charges,review,now=new Date(),runtime={},deliveryMode="mail"}={}) {
   const missing=[];
-  if(!["mail","digital"].includes(deliveryMode))missing.push("Unknown packet delivery mode.");
+  if(!["mail","digital","electronic"].includes(deliveryMode))missing.push("Unknown packet delivery mode.");
   const mailing=deliveryMode==="mail";
+  const electronic=deliveryMode==="electronic";
   if(!validCaseId(caseId)||!validCaseId(userId)||!savedCase||
     savedCase.id!==caseId||savedCase.user_id!==userId)missing.push("Case must belong to the authenticated account.");
   if(!Array.isArray(charges)||!charges.length)missing.push("A reviewed charge inventory is required.");
@@ -98,6 +99,21 @@ export function evaluatePacketRelease({userId,caseId,savedCase,charges,review,no
        review?.accepted_fee_waiver!==false || !review?.verified_filing_address)
       missing.push("No-fee mailing requires an approved dismissal and verified filing address.");
   }
+  if(electronic){
+    const outcomes=charges.map(savedChargeOutcome);
+    const noFeeOutcome=outcomes.length>0 && outcomes.every(value=>
+      ["dismissed","dismissal","not guilty","acquittal","acquitted"].includes(value));
+    if(!noFeeOutcome || filing.profileId!=="oh-wood-common-pleas" || review?.form_type!=="sealing-dismissal")
+      missing.push("Electronic filing is limited to verified Wood County dismissal or not-guilty applications.");
+    if(courtFeeCents!==0 || review?.fee_payment_method!=="no_fee" || review?.accepted_fee_waiver===true)
+      missing.push("Electronic filing requires a reviewer-approved $0 court-fee application; fee waivers are not included.");
+    if(review?.no_pending_proceedings_verified!==true || review?.no_fee_eligibility_verified!==true)
+      missing.push("A reviewer must verify the no-fee filing eligibility and pending-proceedings check.");
+    if(runtime.electronicFilingEnabled!==true)
+      missing.push("Wood County electronic submission is not enabled for live use.");
+    if(runtime.applicantFilingAuthorizationVerified!==true || runtime.physicallySignedOriginalAttested!==true)
+      missing.push("The applicant's explicit submission authorization and signed-original retention attestation are required.");
+  }
   if(courtFeeCents>0 && mailing){
     if(review?.fee_payment_method!=="lob_check" && review?.fee_payment_method!=="court_online")
       missing.push("A permitted court-fee payment method must be selected.");
@@ -137,6 +153,6 @@ export function evaluatePacketRelease({userId,caseId,savedCase,charges,review,no
     profileId:filing.profileId,
     caseFingerprint:fingerprint,
     // The applicant's signature and private PDF never appear in this result.
-    fulfillmentMode:mailing?(review?.fee_payment_method||"not_approved"):"digital_only"
+    fulfillmentMode:electronic?"electronic_email":mailing?(review?.fee_payment_method||"not_approved"):"digital_only"
   };
 }

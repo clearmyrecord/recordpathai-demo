@@ -34,7 +34,7 @@ const woodCommon = Object.freeze({
     "sealing-conviction":"https://clerkofcourt.co.wood.oh.us/DocumentCenter/View/142/Application-for-Sealing-295332-Conviction-PDF",
     "sealing-dismissal":"https://clerkofcourt.co.wood.oh.us/DocumentCenter/View/143/Application-for-Sealing-295333-Dismissal-PDF"
   }),
-  electronicSealingAccepted:false, // No general self-represented/criminal portal e-filing.
+  electronicSealingAccepted:false, // No general criminal e-filing portal; see the narrow no-fee email exception below.
   // Rule 3.03(A)(4)(p)*: sealing applications MAY be e-mailed/faxed
   // ONLY after the court deposit was paid to the Clerk in advance.
   preferredFilingRoute:"email-searchable-pdf-after-court-prepayment",
@@ -52,6 +52,14 @@ const woodCommon = Object.freeze({
     ruleCitation:"Wood County Common Pleas Local Rule 3.03(A)(4)(p), (B), (D), (F), (H)",
     ruleSource:"https://www.woodcountyohio.gov/DocumentCenter/View/2790/Wood-County-Rules-of-Practice-General-Division-of-the-Common-Pleas-of-Wood-County-Ohio-PDF",
     paymentSource:"https://clerkofcourt.co.wood.oh.us/166/Make-a-Payment"
+  }),
+  noFeeEmailFiling:Object.freeze({
+    enabled:true,
+    confirmedAt:"2026-11-30",
+    recipient:"clerkofcourts@woodcountyohio.gov",
+    dispositions:["dismissed","not_guilty"],
+    completeDocumentsRequired:true,
+    confirmationReference:"Wood County Clerk email, November 30, 2026"
   }),
   courtFeePayee:"Wood County Clerk of Courts", // Official Clerk payment page, verified 2026-11-11.
   payeeSource:"https://clerkofcourt.co.wood.oh.us/166/Make-a-Payment",

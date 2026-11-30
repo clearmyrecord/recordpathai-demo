@@ -25,9 +25,9 @@ export function quotePacketPricing(input = {}) {
       message:"Approved Wood County Common Pleas conviction Pay and Mail costs $150, tax included: $50 preparation and a $100 court deposit. After verified payment, an operator releases the signed forms and check to the clerk. For digital delivery, the applicant pays any court deposit directly to the clerk."
     };
     if(type==="sealing-dismissal") return {
-      ...core,scope:"wood-common-pleas-nonconviction",
+      ...core,scope:"wood-common-pleas-reviewed-nonconviction",filingMethod:"electronic_email",
       courtName:plan.courtName,
-      message:"Wood County's official R.C. 2953.33 dismissal form is used for dismissed, not-guilty and no-bill outcomes. The court filing fee is $0; the $50 RecordPathAI preparation charge is separate. Verify all final outcomes and court instructions before preparation."
+      message:"A reviewer-confirmed Wood County dismissal or not-guilty application may use the electronic email route with a $0 court fee. The $50 RecordPathAI service fee is separate. No-bill, pardon, mixed, and other nonconviction outcomes require separate legal and fee verification and are not automatically routed. Court approval is not guaranteed."
     };
     return {
       ...core,scope:"wood-common-pleas-outcome-unverified",
