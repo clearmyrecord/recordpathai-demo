@@ -500,7 +500,7 @@ async function refresh(){
     if(doc===rowDocs[0]){loadCurrentPreview=loadPreview;if(packetCaseId===row.id)void loadPreview().catch(()=>{});}
     if(!rowReviews.some(r=>r.document_id===doc.id)){
       const reviewLabel=add(card,"label","");const reviewed=document.createElement("input");reviewed.type="checkbox";reviewLabel.append(reviewed,document.createTextNode(" I inspected this exact signed PDF, confirmed the signature and information, and accept responsibility for any subsequent manual filing."));
-      button("Confirm My Reviewed Pages Before Payment",async()=>{if(!reviewed.checked||!downloaded)throw Error("Open and review both pages first");ok(await api.from("professional_signed_reviews").insert({document_id:doc.id,org_id:org,case_id:row.id,exact_document_reviewed:true}));await refresh();});
+      button("Confirm My Final Review Before Payment",async()=>{if(!reviewed.checked||!downloaded)throw Error("Open and review both pages first");ok(await api.from("professional_signed_reviews").insert({document_id:doc.id,org_id:org,case_id:row.id,exact_document_reviewed:true}));await refresh();});
     }
    }
    card=digitalArea;
