@@ -726,6 +726,7 @@ app.get("/api/packet/checkout-readiness",async(req,res)=>{
     ok:ready,ready,
     missing,quote:result.quote,
     previewConfirmed:confirmed,
+    reviewBasis:result.reviewBasis||null,
     reviewState:ready?"ready":result.ready?"preview_required":result.reviewState||"blocked",
     profileId:result.profileId||null
   });

@@ -87,11 +87,15 @@ test("a complete applicant-final-review case can proceed without an operator rel
  assert.match(status,/previewHasConfirmation\(userId,caseId,finalPreview\)/);
  assert.match(status,/applicant_filing_authorizations/);
  assert.match(status,/Authorize RecordPathAI to submit this case/);
+ const readiness=server.split('app.get("/api/packet/checkout-readiness"')[1]?.split('app.get("/api/packet/preview-manifest"',1)[0];
+ assert.match(readiness,/reviewBasis:result\.reviewBasis\|\|null/);
  assert.match(status,/await savedDraftPreviewForCase\(userId,caseId\)/);
  assert.match(status,/ready:false,reviewState:"pending_review"/);
  assert.match(status,/reviewState:error\?\.httpStatus===409\?"draft_required":"unavailable"/);
  assert.match(status,/return evaluatePacketRelease/);
  assert.match(html,/This is my final review of the exact watermarked proof/);
+ assert.match(html,/final review is recorded\. Payment stays locked/);
+ assert.match(html,/Recheck filing requirements/);
  assert.match(html,/review.reviewState==="pending_review"/);
 });
 test("consumer operator review queue and PDF are private, unchanged and cannot create approval",()=>{
