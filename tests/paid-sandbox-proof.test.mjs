@@ -54,6 +54,7 @@ test("staging attaches the signed two-page sample rendered by the packet page",a
       assert.ok(readableSignedWoodFormText(texts));
       assert.equal(readableSignedWoodFormText([texts[0],"Garbled deposit and sentence"]),false);
       assert.equal(readableSignedWoodFormText(["Garbled identifiers",texts[1]]),false);
+      assert.equal(options.body.get("memo"),"SAMPLE-2026");
       assert.match(texts.join(" "),/SAMPLE-2026/);
       assert.match(texts.join(" "),/NOT FOR FILING/i);
     }finally{await pdf.destroy();}
