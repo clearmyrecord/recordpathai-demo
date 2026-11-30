@@ -1,23 +1,31 @@
-# Wood County court authorization gate
+# Wood County filing method and release gates
 
-The technical ability to prepare signed forms, accept a Stripe payment or create a Lob check does not prove the clerk accepts a combined mailed application and deposit check.
+The court profile distinguishes the published prepaid email route for cases with a court deposit from the clerk-confirmed email route for complete applications with no payment due.
 
-As of November 12, 2026, `src/court-profiles.js` intentionally sets `lobChecksAuthorized:false` for Wood County Common Pleas. In addition to existing operator review, the release gate refuses live checkout for `fee_payment_method=lob_check` until the court profile marks the procedure authorized. The Lob request builder independently blocks any unapproved court.
+## Clerk-confirmed no-fee email route
 
-Only after obtaining court-specific, documented clerk confirmation and verifying the exact filing requirements should an operator update the court profile and ship a new reviewed code release. Never change this flag based solely on a successful sandbox check or a Lob email.
+On November 30, 2026, Heidi Cully, Deputy Clerk – System Administrator, confirmed in writing that complete documents for filing that require no payment may be emailed to the Clerk. Her response was to a specific inquiry about Wood County dismissed and not-guilty applications under R.C. 2953.33.
 
-No webhook emits mail automatically; refunds and disputes require separate handling; do not turn on live dispatch or court-deposit collection merely because the database or Stripe webhook is ready.
+- Send only to **clerkofcourts@woodcountyohio.gov**.
+- The filing must have no court payment due and include every document required for that filing. This is not blanket approval for other courts, incomplete applications, or dispositions whose fee and eligibility have not been verified.
+- The application and Address Verification form must match the reviewed case and include the final case number. Keep the physically signed source as required by the published rule; a browser-drawn signature alone does not establish that a physical original exists.
+- The current automated route is restricted to reviewer-verified Wood County Common Pleas dismissal and not-guilty cases. No-bill, pardon, mixed, waiver-based, and other outcomes remain blocked unless separately reviewed and verified.
+- The Personal Account service fee is $50; the court fee and mailing fee are $0. Professional no-fee filings require active subscription entitlement and do not incur a per-case service or mailing fee.
+- A provider acceptance or delivery event is not proof that the Clerk received, accepted, or filed the application. Record those stages separately and obtain court acknowledgment before advancing the status.
 
-## Published Rule 3.03: preferred prepaid email option (verified November 14, 2026)
+## Paid conviction email route
 
-The published rules as amended through June 26, 2026 **do** provide an express email/fax exception for sealing/expungement applications when the court deposit is paid **before filing**. This is an ordinary filing route under Rule 3.03(A)(4)(p)*, not an endorsement of RecordPathAI.
+Wood County Local Rule 3.03(A)(4)(p) provides an email/fax route for applications with a court deposit after that deposit is paid to the Clerk first. That is a separate workflow from the no-fee exception.
 
-- Official email: **clerkofcourts@woodcountyohio.gov**. Fax: **419-354-9241**. Do not send filing applications to Heidi Cully's individual address.
-- Maximum email filing: **25 MB**, nonmodifiable searchable Adobe PDF; no cover page as first document page.
-- Source document must be **physically signed and retained** through case closure and all postjudgment-relief opportunities. Rule 3.03(D) permits a scan/copy of the signed source or `/s/ Name` on the emailed copy **only when the physically signed original exists**. A browser-drawn signature is not sufficient evidence by itself of a physically signed original.
-- Court deposit: **$100** standard conviction-sealing application, absent accepted waiver; direct Clerk payment before sending. Published online payment page: https://clerkofcourt.co.wood.oh.us/166/Make-a-Payment (case number required; separate payment vendor convenience fee). This **must not** be duplicated as a $100 Lob check funded by RecordPathAI.
-- The Clerk can accept e-mail files 24/7 but may file those received after 4:30 pm or on weekends/holidays the next business day. A sent email, automated mail-server delivery and reply are **not** court acceptance. Verify the filed/stamped docket entry.
-- **Current implementation status:** court profiles and customer-facing instructions support the email option, but automatic submission is **disabled**. Existing Stripe packet checkout still models a $150 Lob-funded route; it cannot be reused for the $50-only-preparation + direct-court-prepayment email route until a distinct, receipt-backed workflow is designed and tested.
-- The verified Lob Bank of America account is the user's latest self-report, **not yet a verified Lob readback in our connected services**. Keep live mailing disabled until independent Lob API readback, check entitlement, approved signed packet, and operator authorization.
+- The published fee for a standard conviction-sealing application is $100. The applicant pays the Clerk directly before filing; RecordPathAI must not collect that deposit for a second Lob check on this route.
+- The published email address is **clerkofcourts@woodcountyohio.gov**; the published fax number is **419-354-9241**. Do not send filing applications to an individual clerk address.
+- The published email limit is 25 MB. The court requires a searchable, uneditable Adobe PDF. A physically signed original must be retained through case closure and post-judgment relief.
+- Do not enable the paid email route until the court payment receipt, required documents, and final email workflow have a separate verified release path.
 
-Official sources: [Local Rule 3.03](https://www.woodcountyohio.gov/DocumentCenter/View/2790/Wood-County-Rules-of-Practice-General-Division-of-the-Common-Pleas-of-Wood-County-Ohio-PDF), [Clerk payment page](https://clerkofcourt.co.wood.oh.us/166/Make-a-Payment).
+## Physical filing and safeguards
+
+- The existing Lob check and physical mailing path remains distinct. It requires the current signed review, correct case number on the check, approved attachments, verified bank funding, current payment verification, and the existing atomic dispatch claim.
+- No provider timeout or ambiguous result may trigger an automatic duplicate submission. Reconcile uncertain delivery with the provider before retrying.
+- Keep live electronic court submission disabled until its sender, safeguards, staging workflow, and tests are verified and the user explicitly approves activation.
+
+Official sources: [Wood County Local Rule 3.03](https://www.woodcountyohio.gov/DocumentCenter/View/2790/Wood-County-Rules-of-Practice-General-Division-of-the-Common-Pleas-of-Wood-County-Ohio-PDF), [Clerk payment page](https://clerkofcourt.co.wood.oh.us/166/Make-a-Payment).

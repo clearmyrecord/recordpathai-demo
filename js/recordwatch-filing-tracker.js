@@ -22,8 +22,12 @@
     steps.replaceChildren();
     if(window.RecordPathConsumerMailTracking){
       window.RecordPathConsumerMailTracking.render(steps,data);
-      el("recordwatchFilingStatus").textContent=window.RecordPathConsumerMailTracking.label(data)+" — "+(data.summary||"");
-      el("recordwatchFilingReference").textContent="";
+      const electronic=data.electronic_filing;
+      el("recordwatchFilingStatus").textContent=electronic?.status
+        ?window.RecordPathConsumerMailTracking.label(data)+" — "+(electronic.summary||"")
+        :window.RecordPathConsumerMailTracking.label(data)+" — "+(data.summary||"");
+      el("recordwatchFilingReference").textContent=electronic?.status
+        ?"Email delivery is not proof of court receipt, filing acceptance, or record sealing.":"";
       return;
     }
     if(!Array.isArray(data.steps))return;

@@ -1,9 +1,12 @@
-import {createHash} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import {buildCourtCheckRequest,buildCourtLetterRequest,requireLobLiveDispatch} from "./lob-checks.js";
 import {findCourtProfile} from "./court-profiles.js";
 import {providerReadiness,sendPremiumEmail,sendPremiumSms} from "./recordwatch-alert-dispatch.js";
 import {canonicalSmsPhone,validAlertEmail} from "./recordwatch-alerts.js";
 import {verifiedLiveSubscription} from "./professional-live-billing.js";
+import {PDFDocument} from "pdf-lib";
+import {electronicSubmissionEnabled, determineFilingMethod, projectElectronicFiling} from "./electronic-filing.js";
+import {sendWoodCourtFilingEmail} from "./court-email-dispatch.js";
 export const PROFESSIONAL_MAIL_SERVICE_CENTS=1000;
 export const PROFESSIONAL_MAIL_COURT_CENTS=10000;
 const supportedOutcome=v=>["conviction","dismissal","not_guilty"].includes(v);
@@ -73,7 +76,7 @@ export function registerProfessionalMailing(app,{express,context,rest,config,str
   if(!d||!sha(d.sha256)||d.page_count!==2||d.signature_mode!=="applicant_external"||d.attorney_signature_attested!==true||d.org_id!==c.org_id||d.attorney_id!==c.attorney_id||!r||r.exact_document_reviewed!==true||r.org_id!==c.org_id||r.attorney_id!==c.attorney_id||!decision||decision.decision!=="approved_for_unsigned_draft"||decision.entire_case_reviewed!==true||decision.org_id!==c.org_id||decision.attorney_id!==c.attorney_id||!client||client.authorization_confirmed!==true||client.org_id!==c.org_id||client.attorney_id!==c.attorney_id)throw Error("Exact signed and reviewed client case required");
   const latest=await get("professional_signed_documents","case_id=eq."+caseId+"&org_id=eq."+c.org_id+"&attorney_id=eq."+c.attorney_id+"&select=id&order=created_at.desc,id.desc&limit=1");
   if(latest?.id!==d.id)throw Error("A newer signed application requires independent review.");
-  return {c,d};
+  return {c,d,client,r,decision};
  }
  async function paidCustomer(o){
   const b=await get("professional_live_billing","org_id=eq."+o.org_id+"&authorized_user=eq."+o.user_id+"&approved=eq.true&limit=1");
@@ -91,10 +94,56 @@ export function registerProfessionalMailing(app,{express,context,rest,config,str
  async function owned(req,res,caseId){
   const ctx=await context(req,res);if(!ctx)return null;
   if(ctx.mode!=="production"||!ctx.user.email_confirmed_at||!uuid(caseId)){send(res,403,"Verified professional account required.");return null;}
-  const [c]=await ctx.rest("professional_cases","id=eq."+caseId+"&attorney_id=eq."+ctx.user.id+"&select=id,org_id,attorney_id,outcome,court_id&limit=1");
+  const [c]=await ctx.rest("professional_cases","id=eq."+caseId+"&attorney_id=eq."+ctx.user.id+"&select=id,org_id,attorney_id,client_id,outcome,court_id,case_number&limit=1");
   if(!c||!supportedOutcome(c.outcome)||c.court_id!=="oh-wood-common-pleas"){send(res,403,"Supported assigned case required.");return null;}
   return c;
  }
+ // Professional no-fee applications use subscription entitlement in place of
+ // a separate filing payment. The applicant's authorization is attested and
+ // retained by the assigned attorney, then recorded before the one-shot send.
+ app.post("/api/professional/mail/:caseId/electronic-file",express.json({limit:"4kb"}),async(req,res)=>{
+  res.setHeader("Cache-Control","no-store, private");
+  try{
+   if(!electronicSubmissionEnabled(env))return send(res,503,"Electronic filing is awaiting launch approval.");
+   if(req.body?.clientAuthorizationRetained!==true||req.body?.authorizeCourtSubmission!==true||req.body?.retainSignedOriginal!==true||req.body?.statementVersion!=="wood-professional-no-fee-v1")return send(res,400,"Client authorization and signed-original retention must be confirmed.");
+   const c=await owned(req,res,req.params.caseId);if(!c)return;
+   if(!["dismissal","not_guilty"].includes(c.outcome))return send(res,409,"Only reviewed no-fee dismissal or not-guilty cases can use electronic filing.");
+   const o=await order(c.id);if(!o||o.user_id!==c.attorney_id||o.org_id!==c.org_id||o.status!=="approved"||!reviewed(o)||courtFee(o)!==0||o.court_fee_cents!==0||
+       o.review_checks?.no_pending_proceedings_verified!==true||o.review_checks?.no_fee_eligibility_verified!==true)return send(res,409,"Independent no-fee and complete-application review is required.");
+   const {d,client}=await facts(c.id,o.document_id);if(d.sha256!==o.signed_sha||!client?.authorization_confirmed)return send(res,409,"Exact applicant-signed application and client authorization are required.");
+   const billing=await get("professional_live_billing","org_id=eq."+o.org_id+"&authorized_user=eq."+o.user_id+"&approved=eq.true&select=org_id,authorized_user,plan,stripe_customer_id&limit=1");
+   const customerId=await paidCustomer(o);
+   const subs=await stripe.subscriptions.list({customer:customerId,status:"all",limit:100,expand:["data.latest_invoice"]});
+   if(subs.has_more)throw Error("Subscription history requires review");
+   const active=subs.data.filter(s=>s.status==="active");
+   if(active.length===1&&typeof active[0].latest_invoice?.charge==="string")active[0].latest_invoice.charge=await stripe.charges.retrieve(active[0].latest_invoice.charge);
+   if(active.length!==1||!verifiedLiveSubscription(active[0],billing))throw Error("Active paid subscription required");
+   const policyReview={court_profile_id:"oh-wood-common-pleas",status:"approved",form_type:"sealing-dismissal",approved_court_fee_cents:0,fee_payment_method:"no_fee",identity_verified:true,official_docket_verified:true,all_charges_verified:true,filing_instructions_verified:true,exact_court_form_verified:true,applicant_signature_verified:true,filing_authorization_verified:true,no_pending_proceedings_verified:true,no_fee_eligibility_verified:true};
+   const method=determineFilingMethod({state:"OH",county:"Wood",courtType:"court of common pleas",caseId:c.id,caseNumber:c.case_number,charges:[{final_disposition:c.outcome}],review:policyReview,accountType:"professional",professionalEntitled:true,applicantAuthorization:{confirmed:true,caseId:c.id,authorizedAt:new Date().toISOString(),scope:"submit_to_court"},requestedMethod:"electronic_email"});
+   if(!method.supported||method.method!=="electronic_email"||method.serviceFeeCents!==0||method.courtFeeCents!==0||method.lobRequired)return send(res,409,"Central filing policy rejected the case.");
+   const cfg=config(),source=await get("professional_signed_documents","id=eq."+d.id+"&select=pdf_bytes,sha256&limit=1");
+   if(typeof source?.pdf_bytes!=="string"||!source.pdf_bytes.startsWith("\\x")||source.pdf_bytes.length>4194306)throw Error("Private signed application unavailable");
+   const pdfBytes=Buffer.from(source.pdf_bytes.slice(2),"hex");if(digest(pdfBytes)!==d.sha256||source.sha256!==d.sha256)throw Error("Signed application digest mismatch");
+   const inputPdf=await PDFDocument.load(pdfBytes,{throwOnInvalidObject:true});if(inputPdf.getPageCount()!==2)throw Error("Two official filing pages required");
+   const {getDocument}=await import("pdfjs-dist/legacy/build/pdf.mjs");const parsed=await getDocument({data:new Uint8Array(pdfBytes),useSystemFonts:true,isEvalSupported:false}).promise;let pageText=[];
+   try{for(let n=1;n<=2;n++){const page=await parsed.getPage(n);pageText.push((await page.getTextContent()).items.map(x=>String(x.str||"")).join(" "));}}finally{await parsed.destroy();}
+   const normalizedCase=c.case_number.replace(/\s+/g,"").toLowerCase();if(!pageText.every(t=>t.replace(/\s+/g,"").toLowerCase().includes(normalizedCase)))return send(res,409,"Both official pages must show the case number.");
+   const jobId=randomUUID(),docs=[],refs=[];
+   for(let n=0;n<2;n++){const out=await PDFDocument.create(),[page]=await out.copyPages(inputPdf,[n]);out.addPage(page);const bytes=Buffer.from(await out.save()),hash=digest(bytes),kind=n===0?"application":"address_verification",path="private/electronic-filings/"+c.id+"/"+jobId+"/"+kind+"-"+hash+".pdf";
+    const saved=await network(cfg.url+"/storage/v1/object/packet-documents/"+path,{method:"POST",headers:{apikey:cfg.key,Authorization:"Bearer "+cfg.key,"Content-Type":"application/pdf","x-upsert":"false"},body:bytes,signal:AbortSignal.timeout(20000)});if(!saved.ok)throw Error("Private filing document storage failed");
+    docs.push({kind,bytes,sha256:hash,watermarked:false,caseNumberPresent:true,caseNumber:c.case_number});refs.push({kind,private_path:path,sha256:hash,watermarked:false,case_number_present:true});}
+   const authorizedAt=new Date().toISOString();const authRows=await rest("applicant_filing_authorizations",{method:"POST",query:"?on_conflict=account_type,case_id",prefer:"resolution=merge-duplicates,return=representation",body:{account_type:"professional",user_id:o.user_id,case_id:c.id,organization_id:o.org_id,authorized_by:o.user_id,authorization_scope:"submit_to_court",statement_version:"wood-professional-no-fee-v1",retained_signed_original:true,client_authorization_retained:true,authorized_at:authorizedAt,revoked_at:null}});
+   const authorization=authRows?.[0];if(!authorization||authorization.case_id!==c.id||authorization.authorized_by!==o.user_id)throw Error("Applicant filing authorization was not persisted");
+   const jobRows=await rest("court_email_filing_jobs",{method:"POST",query:"?on_conflict=account_type,case_id",prefer:"resolution=ignore-duplicates,return=representation",body:{id:jobId,account_type:"professional",user_id:o.user_id,case_id:c.id,organization_id:o.org_id,court_profile_id:"oh-wood-common-pleas",jurisdiction:{state:"OH",county:"Wood",court:"Court of Common Pleas"},case_number:c.case_number,disposition:c.outcome==="dismissal"?"dismissed":"not_guilty",status:"ready_for_electronic_filing",court_fee_cents:0,service_fee_cents:0,mailing_fee_cents:0,applicant_authorized_by:o.user_id,applicant_authorized_at:authorizedAt,authorization_scope:"submit_to_court",authorization_version:"wood-professional-no-fee-v1",authorization_evidence:{authorization_id:authorization.id,assigned_attorney_attested:true,client_authorization_confirmed:true,signed_document_id:d.id},professional_entitlement_reference:active[0].id,professional_entitlement_verified_at:authorizedAt,final_document_refs:refs}});
+   let job=jobRows?.[0];if(!job)job=await get("court_email_filing_jobs","account_type=eq.professional&case_id=eq."+c.id+"&limit=1");if(!job||job.user_id!==o.user_id||job.case_id!==c.id)throw Error("Filing job persistence failed");
+   if(job.status!=="ready_for_electronic_filing")return res.json({ok:true,...projectElectronicFiling(job),duplicate:true});
+   const claim=await rest("rpc/claim_court_email_filing",{method:"POST",body:{p_job_id:job.id}});if(!claim?.length)return res.json({ok:true,...projectElectronicFiling(job),duplicate:true});
+   const receipt=await sendWoodCourtFilingEmail({jobId:job.id,caseNumber:c.case_number,documents:docs,env});
+   const changed=await rest("court_email_filing_jobs",{method:"PATCH",query:"?id=eq."+job.id+"&status=eq.electronic_submission_pending",body:{status:"submitted_by_email",email_provider_message_id:receipt.id,email_submitted_at:new Date().toISOString()}});if(changed?.length!==1)throw Error("Provider receipt not persisted");
+   await rest("court_email_filing_events",{method:"POST",body:{job_id:job.id,event_key:"resend:"+receipt.id,status:"submitted_by_email",actor_type:"provider",provider_event_id:receipt.id,event_details:{provider:"resend",document_count:2}}});
+   return res.json({ok:true,...projectElectronicFiling({status:"submitted_by_email"})});
+  }catch(error){return send(res,503,"Electronic filing could not be safely completed. The case is held for reconciliation; do not submit again.");}
+ });
  // Private review tools reuse the existing operations-key boundary. Never expose
  // applicant identity, signed bytes, or court details in public order status.
  app.get("/api/operator/professional-mail/review-queue",async(req,res)=>{
@@ -132,8 +181,9 @@ export function registerProfessionalMailing(app,{express,context,rest,config,str
    const {case_id,document_id,reviewer_reference,independent_review_confirmed,review_checks}=req.body||{};
    if(independent_review_confirmed!==true||!REQUIRED_REVIEW.every(k=>review_checks?.[k]===true)||typeof reviewer_reference!=="string"||reviewer_reference.trim().length<12||reviewer_reference.length>500)return send(res,400,"Actual independent review evidence required.");
    const {c,d}=await facts(case_id,document_id);
+   if(c.outcome!=="conviction"&&(review_checks?.no_pending_proceedings_verified!==true||review_checks?.no_fee_eligibility_verified!==true))return send(res,400,"No-fee cases require separate confirmation of no pending proceedings and court-fee eligibility.");
    if(await order(c.id))return send(res,409,"Existing order requires operator reconciliation.");
-   const o={case_id:c.id,org_id:c.org_id,user_id:c.attorney_id,document_id:d.id,signed_sha:d.sha256,court_fee_cents:feeForOutcome(c.outcome),reviewer_reference:reviewer_reference.trim(),review_checks:Object.fromEntries(REQUIRED_REVIEW.map(k=>[k,true]))};
+   const o={case_id:c.id,org_id:c.org_id,user_id:c.attorney_id,document_id:d.id,signed_sha:d.sha256,court_fee_cents:feeForOutcome(c.outcome),reviewer_reference:reviewer_reference.trim(),review_checks:{...Object.fromEntries(REQUIRED_REVIEW.map(k=>[k,true])),...(c.outcome!=="conviction"?{no_pending_proceedings_verified:true,no_fee_eligibility_verified:true}:{})}};
    const rows=await rest(table,{method:"POST",body:o});
    if(rows.length!==1)return send(res,503,"Approval not persisted.");
    return res.json({ok:true,status:"approved"});
@@ -144,8 +194,10 @@ export function registerProfessionalMailing(app,{express,context,rest,config,str
    const c=await owned(req,res,req.params.caseId);if(!c)return;
    const o=await order(c.id);
    if(o&&(o.user_id!==c.attorney_id||o.org_id!==c.org_id))return send(res,403,"Order ownership mismatch.");
+   const emailRows=await rest("court_email_filing_jobs",{query:"?account_type=eq.professional&case_id=eq."+encodeURIComponent(c.id)+"&user_id=eq."+encodeURIComponent(c.attorney_id)+"&limit=1"});
+   const emailJob=Array.isArray(emailRows)?emailRows[0]:null;
    let ready=false;try{ready=Boolean(o?.status==="approved"&&reviewed(o)&&courtFee(o)===feeForOutcome(c.outcome)&&await enabled(o)&&await alertStorageReady());}catch{}
-   const result={ok:true,status:o?.status||"awaiting_independent_review",checkoutReady:ready,serviceFeeCents:PROFESSIONAL_MAIL_SERVICE_CENTS,courtFeeCents:feeForOutcome(c.outcome),lobCheckId:o?.lob_check_id||null,lobLetterId:o?.lob_letter_id||null};
+   const result={ok:true,status:o?.status||"awaiting_independent_review",checkoutReady:ready,serviceFeeCents:PROFESSIONAL_MAIL_SERVICE_CENTS,courtFeeCents:feeForOutcome(c.outcome),lobCheckId:o?.lob_check_id||null,lobLetterId:o?.lob_letter_id||null,electronicFiling:emailJob?projectElectronicFiling(emailJob):null};
    if((o?.lob_check_id||o?.lob_letter_id)&&env.LOB_LIVE_API_KEY?.startsWith("live_")){
     try{const r=await network("https://api.lob.com/v1/"+(o.lob_letter_id?"letters/"+o.lob_letter_id:"checks/"+o.lob_check_id),{headers:{Authorization:"Basic "+Buffer.from(env.LOB_LIVE_API_KEY+":").toString("base64")},signal:AbortSignal.timeout(10000)});if(r.ok){const data=await r.json();if(data.id===(o.lob_letter_id||o.lob_check_id)){result.expectedDeliveryDate=data.expected_delivery_date||null;result.providerEvents=Array.isArray(data.tracking_events)?data.tracking_events.slice(-10).map(e=>({name:e.name,time:e.time})):[];}}}catch{}
    }

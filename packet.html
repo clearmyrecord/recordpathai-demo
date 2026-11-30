@@ -1052,7 +1052,7 @@
                 <div style="display:flex; justify-content:space-between; gap:16px; margin:5px 0;"><span>Court filing fee / deposit</span><strong id="packetCourtFee">Checking court...</strong></div>
                 <div style="display:flex; justify-content:space-between; gap:16px; padding-top:12px; margin-top:10px; border-top:1px solid #cfddf3; font-size:18px;"><strong>Packet preparation plus applicable court deposit</strong><strong id="packetEstimatedTotal">Pending verification</strong></div>
                  <p style="font-size:13px; line-height:1.55; color:#40577e; margin:10px 0 0;">Pay and Mail costs $150, tax included, for an independently approved Wood County Common Pleas conviction packet. If all charges were dismissed or ended in a not-guilty verdict, the Wood County court filing fee is $0. RecordWatch Premium is optional and costs $39 separately per saved case.</p>
-                <p style="font-size:13px; line-height:1.5; color:#40577e; margin:10px 0 0;"><strong>Digital packet checkout: $50.</strong> After independent case and signed-form review, purchase and download the approved PDF without Lob mailing. Any applicable court deposit is paid separately to the Clerk; this checkout does not pay it or file the application.</p>
+                <p style="font-size:13px; line-height:1.5; color:#40577e; margin:10px 0 0;"><strong>Digital packet checkout: $50.</strong> After independent case and signed-form review, purchase and download the approved PDF without Lob mailing. Qualifying dismissed and not-guilty dismissal packets are available for digital delivery to the applicant; electronic court filing is a separate safeguarded option. Any applicable court deposit is paid separately to the Clerk; this checkout does not pay it or file the application.</p>
                 <p id="packetFeeExplanation" style="font-size:13px; line-height:1.5; color:#526780; margin:12px 0 0;">Court fees, any waiver, and the accepted filing/payment method must be verified before an actual charge.</p>
                 <p style="font-size:13px; line-height:1.5; color:#526780; margin:8px 0 0;">Wood County's published Rule 3.03 allows e-mailing a searchable PDF sealing application after the required court deposit is paid <strong>directly to the Clerk first</strong>. The $100 court deposit must not be collected a second time for a Lob check. A physically signed source must be retained. This email route and Lob filing are <strong>not automatic</strong>. An operator releases each paid conviction mailing after verification.</p>
               </div>
@@ -1113,12 +1113,14 @@
               </section>
               <section id="packetPaymentStep" style="margin-top:18px;">
                 <h3 style="margin:0 0 8px;color:#17396d;">Step 3 — Checkout After Independent Approval</h3>
-                <p style="margin:0 0 12px;color:#526780;line-height:1.5;">After the required review, confirm your signed forms and pay through Stripe. Approved Wood County conviction mailings cost $150 including tax ($50 preparation plus the $100 court deposit). Dismissed, not-guilty and other qualifying nonconviction-only cases have a $0 court fee and a $50 digital packet. No court-fee check is issued for those cases; mailing without a check is available only after that route is verified and enabled.</p>
+                <p style="margin:0 0 12px;color:#526780;line-height:1.5;">After the required review, confirm your signed forms and choose a filing method. Qualifying Wood County dismissed and not-guilty applications can be submitted electronically for the $50 Personal Account service fee and $0 court fee when the live filing safeguards are enabled. Conviction applications requiring a court fee remain physical filings: $50 service fee plus the $100 court fee. Court approval is not guaranteed.</p>
                 <fieldset id="packetDeliveryChoice" style="margin:10px 0 18px;border:1px solid #d6e0ef;border-radius:12px;padding:12px 15px;">
                   <legend style="font-weight:700;color:#17396d;">Choose how your approved packet is fulfilled</legend>
-                  <label style="display:block;margin:8px 0;"><input type="radio" name="packetDeliveryMode" value="mail" checked> Mail my approved application to the court where available. Mailing is available for approved Wood County conviction packets. Wood County dismissal packets are available for digital delivery; no-fee mailing requires separate approval and verified availability.</label>
-                  <label style="display:block;margin:8px 0;"><input type="radio" name="packetDeliveryMode" value="digital_only"> $50 approved digital PDF — I file and pay the court separately</label>
-                  <p style="margin:8px 0;color:#526780;">Selecting mailing never issues a check, charges a card, or files anything. The court deposit is quoted before checkout; a paid mailed order is held for authorized dispatch.</p>
+                  <label style="display:block;margin:8px 0;"><input type="radio" name="packetDeliveryMode" value="electronic_email"> Pay and File electronically — qualifying Wood County dismissed and not-guilty cases only; $50 service fee, $0 court fee, no Lob or mailing</label>
+                  <label style="display:block;margin:8px 0;"><input type="radio" name="packetDeliveryMode" value="mail" checked> Physical filing by mail — eligible Wood County convictions; $50 service fee plus the $100 court fee</label>
+                  <label style="display:block;margin:8px 0;"><input type="radio" name="packetDeliveryMode" value="digital_only"> $50 approved digital PDF — I submit it to the court myself</label>
+                  <label id="authorizeElectronicFilingLabel" hidden style="display:flex;gap:10px;align-items:flex-start;margin:12px 0;line-height:1.5;"><input type="checkbox" id="authorizeElectronicFiling" style="margin-top:4px;flex-shrink:0;"><span>I explicitly authorize RecordPathAI to submit this completed application and Address Verification form to the Wood County Clerk for this case. I confirm that the physically signed original is retained and will be kept through the case and any post-judgment relief.</span></label>
+                  <p style="margin:8px 0;color:#526780;">The server verifies the filing method and full application before checkout. Email delivery and court receipt are tracked separately; a court decision is not guaranteed.</p>
                 </fieldset>
                 <button type="button" class="packet-btn packet-btn-primary" id="generateSealingBtn">Pay and Mail</button>
                 <section id="packetReviewStatus" role="status" aria-live="polite" hidden style="margin-top:14px;padding:16px 18px;border:1px solid #c5d6ef;border-radius:12px;background:#f6f9ff;color:#274367;"></section>
@@ -3924,17 +3926,39 @@ document.addEventListener("DOMContentLoaded", async function () {
       }
 
       function selectedPacketDeliveryMode(){
-        return document.querySelector('input[name="packetDeliveryMode"]:checked')?.value==="mail"
-          ? "mail" : "digital_only";
+        return document.querySelector('input[name="packetDeliveryMode"]:checked')?.value || "mail";
       }
       function packetCheckoutButtonLabel(){
-        return selectedPacketDeliveryMode()==="mail" ? "Pay and Mail" : "Pay and Download";
+        const mode=selectedPacketDeliveryMode();
+        return mode==="mail" ? "Pay and Mail" : mode==="electronic_email" ? "Pay and File" : "Pay and Download";
+      }
+      function updatePacketDeliveryControls(){
+        const electronic=selectedPacketDeliveryMode()==="electronic_email";
+        const label=document.getElementById("authorizeElectronicFilingLabel");
+        if(label){label.hidden=!electronic;label.style.display=electronic?"flex":"none";}
+        const button=document.getElementById("generateSealingBtn");
+        if(button)button.textContent=packetCheckoutButtonLabel();
+      }
+      async function saveElectronicFilingAuthorization(caseId){
+        if(!document.getElementById("authorizeElectronicFiling")?.checked)
+          throw new Error("Authorize electronic filing and confirm retention of the physically signed original before continuing.");
+        const client=await window.RecordPathSupabase.getClient();
+        const session=await client.auth.getSession();
+        const token=session?.data?.session?.access_token;
+        if(!token)throw new Error("Please sign in again before authorizing court submission.");
+        const endpoint=getCheckoutEndpoint().replace(/\/api\/create-checkout-session$/, "/api/packet/filing-authorization");
+        const response=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},
+          body:JSON.stringify({case_id:caseId,authorized:true,retain_signed_original:true,authorization_version:"wood-no-fee-email-v1"})});
+        const result=await response.json().catch(()=>({}));
+        if(!response.ok||result.ok!==true)throw new Error(result.error||"The filing authorization could not be saved securely.");
       }
       function serverReadinessUrl(caseId,deliveryMode="digital_only") {
         return getCheckoutEndpoint().replace(/\/api\/create-checkout-session$/, "/api/packet/checkout-readiness")+
           "?case_id="+encodeURIComponent(caseId)+
-          "&delivery="+(deliveryMode==="mail"?"mail":"digital");
+          "&delivery="+(deliveryMode==="mail"?"mail":deliveryMode==="electronic_email"?"electronic":"digital");
       }
+      document.querySelectorAll('input[name="packetDeliveryMode"]').forEach(el=>el.addEventListener("change",updatePacketDeliveryControls));
+      updatePacketDeliveryControls();
       async function checkServerPacketReadiness(caseId,deliveryMode=selectedPacketDeliveryMode()) {
         if(!isInternalUuid(caseId))throw new Error("Save the case to your account before payment.");
         if(!window.RecordPathSupabase)throw new Error("Sign in before checkout.");
@@ -4311,6 +4335,7 @@ document.addEventListener("DOMContentLoaded", async function () {
           const fulfillment=selectedPacketDeliveryMode();
           setStatus("Verifying independent case approval and the selected fulfillment route...");
           const verifiedCaseId=checkoutCase.saved_case_id||checkoutCase.case_id;
+          if(fulfillment==="electronic_email")await saveElectronicFilingAuthorization(verifiedCaseId);
           const packetRelease=await checkServerPacketReadiness(verifiedCaseId,fulfillment);
           const priceCents=packetRelease?.quote?.totalCents;
           if(!Number.isSafeInteger(priceCents) || priceCents<5000)
@@ -4319,7 +4344,7 @@ document.addEventListener("DOMContentLoaded", async function () {
 
           const currentUser = window.RecordPathUserStore && RecordPathUserStore.getCurrentUser ? RecordPathUserStore.getCurrentUser() : null;
           const payload = {
-            fulfillment_mode: fulfillment==="mail"?"mail":"digital_only",
+            fulfillment_mode: fulfillment,
             userId: currentUser && currentUser.id,
             user_id: currentUser && currentUser.id,
             saved_case_id: safe(checkoutCase.saved_case_id || checkoutCase.case_id),

@@ -62,13 +62,13 @@ test("server separates live digital checkout from Lob and charges exactly one $5
   const checkout=server.slice(server.indexOf('app.post("/api/create-checkout-session"'),server.indexOf('app.get("/api/find-packet"'));
   const webhook=server.slice(server.indexOf('async function reconcilePaidPacketCheckout'),server.indexOf('app.post("/api/recordwatch/stripe-webhook"'));
   assert.match(server,/RECORDPATH_DIGITAL_PACKET_CHECKOUT_ENABLED==="true"/);
-  assert.match(checkout,/fulfillment_mode==="digital_only"/);
+  assert.match(checkout,/requestedFulfillment==="electronic_email"\?"electronic":requestedFulfillment==="digital_only"\?"digital":"mail"/);
   assert.match(checkout,/release\.fulfillmentMode!=="digital_only"/);
-  assert.match(checkout,/release\.fulfillmentMode==="digital_only" \? 0/);
+  assert.match(checkout,/\["digital_only","electronic_email"\]\.includes\(release\.fulfillmentMode\) \? 0/);
   assert.doesNotMatch(checkout,/payment_method_types\s*:/);
   assert.doesNotMatch(checkout,/ui_mode\s*:/);
-  assert.match(webhook,/\["lob_check","court_online","no_fee","digital_only"\]/);
-  assert.match(webhook,/method==="digital_only" && \(fee!==0 \|\| current\.amount_total!==PACKET_PRICE_CENTS\)/);
+  assert.match(webhook,/\["lob_check","court_online","no_fee","digital_only","electronic_email"\]/);
+  assert.match(webhook,/\(method==="digital_only"\|\|method==="electronic_email"\) && \(fee!==0 \|\| current\.amount_total!==PACKET_PRICE_CENTS\)/);
   const dispatch=server.slice(server.indexOf('async function dispatchPaidPacketToLob'));
   assert.match(dispatch,/job\.payment_method!=="lob_check"/);
 });
@@ -92,10 +92,14 @@ test("signed Stripe digital receipt binds one owner, case and exactly $50",()=>{
 
 test("customer digital checkout and self-file court fee disclosure are explicit",()=>{
   const html=fs.readFileSync(new URL("../packet.html",import.meta.url),"utf8");
-  assert.match(html,/fulfillment_mode: fulfillment==="mail"\?"mail":"digital_only"/);
+  assert.match(html,/fulfillment_mode: fulfillment,/);
+  assert.match(html,/fulfillment==="electronic_email"/);
+  assert.match(html,/value="electronic_email"/);
   assert.match(html,/selectedPacketDeliveryMode\(\)/);
   assert.match(html,/Select.*mailing|value="mail"/);
-  assert.match(html,/deliveryMode==="mail"\?"mail":"digital"/);
+  assert.match(html,/deliveryMode==="mail"\?"mail":deliveryMode==="electronic_email"\?"electronic":"digital"/);
   assert.match(html,/Digital packet checkout: \$50/);
+  assert.match(html,/Pay and File/);
+  assert.match(html,/no Lob or mailing/);
   assert.match(html,/this checkout does not pay it or file the application/);
 });

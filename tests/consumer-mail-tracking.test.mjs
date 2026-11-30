@@ -42,10 +42,11 @@ test("both dashboards mount the same read-only component and existing tracker re
  assert.match(read("js/saved-case-cards.js"),/RecordPathConsumerMailTracking\?\.mountCards/);
  assert.match(read("recordwatch-dashboard.html"),/RecordPathConsumerMailTracking\?\.mountCards\(casesContainer\)/);
  assert.match(read("js/recordwatch-filing-tracker.js"),/&live=1/);
- const server=read("server.js"),start=server.indexOf('app.get("/api/packet/filing-status"'),end=server.indexOf('app.get("/api/packet/checkout-readiness"',start);
+ const server=read("server.js"),start=server.indexOf('app.get("/api/packet/filing-status"'),end=server.indexOf('app.post("/api/packet/filing-authorization"',start);
  const route=server.slice(start,end);
  assert.match(route,/await getSavedCaseReviewFacts\(user\.id,caseId\)/);
  assert.match(route,/job\.user_id!==user\.id\|\|job\.case_id!==caseId/);
  assert.match(route,/checkConsumerTracking\(timeline,job,\{stripe\}\)/);
  assert.doesNotMatch(route,/stripe\.checkout\.sessions\.create|method:"PATCH"|method:"POST"/);
+ assert.match(route,/projectElectronicFiling\(electronicJob\)/);
 });

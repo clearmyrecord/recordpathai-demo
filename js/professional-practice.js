@@ -422,6 +422,7 @@ async function refresh(){
      if(!active||org!==orgId()||token!==epoch)return;
      const labels={awaiting_independent_review:"Awaiting independent signed application review",approved:"Reviewed — mailing readiness check",paid_hold:"Payment verified — awaiting mailing",dispatch_claimed:"Mailing being reconciled — do not pay again",submitted_to_lob:"Accepted by Lob for processing — court filing not yet confirmed"};
      mailStatus.textContent=(labels[data.status]||"Mailing status unavailable")+((data.lobCheckId||data.lobLetterId)?" · Lob reference: "+(data.lobCheckId||data.lobLetterId):"")+(data.expectedDeliveryDate?" · Estimated delivery: "+data.expectedDeliveryDate:"");
+     if(data.electronicFiling)mailStatus.textContent="Electronic filing: "+data.electronicFiling.status.replaceAll("_"," ")+". "+data.electronicFiling.summary;
      checkoutReady=data.checkoutReady===true;consentLabel.hidden=!checkoutReady;if(checkoutReady)mailStatus.textContent="Approved for secure mailing checkout";
      if(data.status!=="awaiting_independent_review")await loadAlertPreferences().catch(()=>{});
      if(Array.isArray(data.providerEvents))for(const e of data.providerEvents){if(e.name) add(mailStatus,"span"," · "+e.name+(e.time?" ("+e.time+")":""));}
@@ -511,8 +512,17 @@ async function refresh(){
     if(row.outcome==="conviction"){
      add(card,"p","Include the applicable $100 court deposit, payable to Wood County Clerk of Courts, with the case number on the check memo. Alternatively pay the court online and email the signed documents with the payment confirmation number to clerkofcourts@woodcountyohio.gov.");
      const pay=add(card,"a","Official court payment instructions");pay.href="https://clerkofcourt.co.wood.oh.us/166/Make-a-Payment";pay.target="_blank";pay.rel="noopener noreferrer";
-    }else add(card,"p","Qualifying dismissal/not-guilty applications have no court fee. Do not include a court-fee check. No-fee email filing acceptance is unconfirmed; use the verified manual route.");
-    add(card,"p","RecordPathAI does not submit the application or charge for manual filing. Confirm clerk acceptance on the official docket.");
+    }else{
+     add(card,"p","Qualifying Wood County dismissal/not-guilty applications have no court fee. Do not include a court-fee check. The Clerk has confirmed complete no-fee applications may be emailed; email delivery is not proof of filing or acceptance.");
+     const efile=add(card,"section","");efile.className="professional-electronic-filing";add(efile,"h4","Electronic filing authorization");
+     add(efile,"p","Professional subscribers pay no additional application or mailing fee for qualifying no-fee filings. Confirm that the client expressly authorized RecordPathAI to submit this exact application and that the signed original is retained.");
+     const authorizeClient=add(efile,"label",""),authorizeClientInput=document.createElement("input");authorizeClientInput.type="checkbox";authorizeClient.append(authorizeClientInput,document.createTextNode(" I confirm the client authorized submission of this exact application to the Wood County Clerk of Courts, and I retain that authorization."));
+     const retainOriginal=add(efile,"label",""),retainOriginalInput=document.createElement("input");retainOriginalInput.type="checkbox";retainOriginal.append(retainOriginalInput,document.createTextNode(" I confirm the applicant-signed original is retained."));
+     const filingStatus=add(efile,"p","Electronic filing remains unavailable until production safeguards are enabled.");filingStatus.setAttribute("role","status");
+     const fileButton=add(efile,"button","Pay and File — $0 additional fee");fileButton.type="button";fileButton.className="professional-pay-and-file";
+     fileButton.addEventListener("click",async()=>{fileButton.disabled=true;try{if(!authorizeClientInput.checked||!retainOriginalInput.checked||!active||org!==orgId())throw Error("Client authorization and signed-original retention confirmations are required.");const session=ok(await api.auth.getSession()).session;if(!session?.access_token)throw Error("Session unavailable");const response=await fetch("/api/professional/mail/"+encodeURIComponent(row.id)+"/electronic-file",{method:"POST",headers:{Authorization:"Bearer "+session.access_token,"Content-Type":"application/json"},body:JSON.stringify({clientAuthorizationRetained:true,authorizeCourtSubmission:true,retainSignedOriginal:true,statementVersion:"wood-professional-no-fee-v1"}),cache:"no-store"});const data=await response.json();if(!response.ok||!data.ok)throw Error(data.error||"Electronic filing unavailable");filingStatus.textContent=data.summary||"Submitted by email. Awaiting separate court acknowledgment.";await checkMailStatus();}catch(error){filingStatus.textContent=error.message||"Electronic filing is unavailable. No filing was confirmed.";}finally{fileButton.disabled=false;}});
+    }
+    add(card,"p","RecordPathAI distinguishes email delivery from court receipt, acceptance and the court's final decision.");
    }
    card=add(payment,"details","");add(card,"summary","RecordWatch filing status and manual events");
    const event=document.createElement("select");event.setAttribute("aria-label","Manual status event");
