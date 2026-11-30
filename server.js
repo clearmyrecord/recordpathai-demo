@@ -2654,7 +2654,9 @@ async function recordwatchAdminSummary() {
 
 
 function ledgerId() {
-  return `led_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+  // user_ledger_entries.id is a PostgreSQL UUID. Non-UUID led_* values fail
+  // with 22P02 and prevent verified payments from reconciling to the account.
+  return randomUUID();
 }
 
 function normalizeLedgerStatus(status) {
