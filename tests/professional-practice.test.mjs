@@ -116,7 +116,7 @@ test("held professional cases resume review in the consumer-style signed submiss
 });
 test("professional Step 1 submits the real signature directly and automatically loads the signed Step 2 preview",()=>{
  const js=read("js/professional-practice.js"),consumer=read("packet.html"),server=read("src/professional-signed-review.js");
- for(const label of ["Prepare My Real Signed Packet for Private Review","Draw your signature below","Confirm My Reviewed Pages Before Payment","Choose how your approved packet is fulfilled"]){assert.ok(consumer.includes(label));assert.ok(js.includes(label));}
+ for(const label of ["Prepare My Real Signed Packet for Private Review","Draw your signature below","Confirm My Final Review Before Payment","Choose how your approved packet is fulfilled"]){assert.ok(consumer.includes(label));assert.ok(js.includes(label));}
  assert.doesNotMatch(js,/Approve unsigned draft|Generate & preview application|draftReviewed/);
  assert.match(js,/!signatureInk\|\|!signatureConsent\.checked\|\|!contactConfirmed\.checked\|\|!caseReviewed\.checked/);
  assert.match(js,/!==shownSnapshot/);
