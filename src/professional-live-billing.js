@@ -12,7 +12,7 @@ export const PROFESSIONAL_BUSINESS_TRIAL_DAYS=30;
 const PROFESSIONAL_BUSINESS_TRIAL_VERSION="professional-business-trial-30d-v1";
 export function verifiedLiveTrial(s,row,now=Math.floor(Date.now()/1000)){
  const expected=LIVE_PROFESSIONAL_PRICES[row.plan],start=s?.trial_start,end=s?.trial_end,seconds=PROFESSIONAL_BUSINESS_TRIAL_DAYS*24*60*60;
- return Boolean(expected&&s?.livemode===true&&s.status==="trialing"&&s.customer===row.stripe_customer_id&&s.metadata?.product_family==="recordpathai_professional"&&s.metadata.org_id===row.org_id&&s.metadata.plan===row.plan&&s.metadata.trial_offer===PROFESSIONAL_BUSINESS_TRIAL_VERSION&&s.items?.data?.length===1&&s.items.data[0].price?.id===expected.id&&s.items.data[0].quantity===1&&Number.isFinite(start)&&Number.isFinite(end)&&end>now&&end>start&&end-start<=seconds&&s.current_period_end>=end&&Boolean(s.default_payment_method));
+ return Boolean(expected&&s?.livemode===true&&s.status==="trialing"&&s.customer===row.stripe_customer_id&&s.metadata?.product_family==="recordpathai_professional"&&s.metadata.org_id===row.org_id&&s.metadata.plan===row.plan&&s.metadata.trial_offer===PROFESSIONAL_BUSINESS_TRIAL_VERSION&&s.items?.data?.length===1&&s.items.data[0].price?.id===expected.id&&s.items.data[0].quantity===1&&Number.isFinite(start)&&Number.isFinite(end)&&start<=now&&end>now&&end>start&&end-start<=seconds&&s.current_period_end>=end&&Boolean(s.default_payment_method));
 }
 export function verifiedLiveSubscription(s,row,now=Math.floor(Date.now()/1000)){
  const expected=LIVE_PROFESSIONAL_PRICES[row.plan],invoice=s?.latest_invoice,charge=invoice?.charge;
