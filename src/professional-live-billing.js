@@ -8,6 +8,12 @@ export function verifiedLivePrice(price,plan){
  const expected=LIVE_PROFESSIONAL_PRICES[plan];
  return Boolean(["solo","firm"].includes(plan)&&expected&&price?.id===expected.id&&price.livemode===true&&price.active===true&&price.currency==="usd"&&price.unit_amount===expected.cents&&price.recurring?.interval==="month"&&price.recurring?.interval_count===1);
 }
+export const PROFESSIONAL_BUSINESS_TRIAL_DAYS=30;
+const PROFESSIONAL_BUSINESS_TRIAL_VERSION="professional-business-trial-30d-v1";
+export function verifiedLiveTrial(s,row,now=Math.floor(Date.now()/1000)){
+ const expected=LIVE_PROFESSIONAL_PRICES[row.plan],start=s?.trial_start,end=s?.trial_end,seconds=PROFESSIONAL_BUSINESS_TRIAL_DAYS*24*60*60;
+ return Boolean(expected&&s?.livemode===true&&s.status==="trialing"&&s.customer===row.stripe_customer_id&&s.metadata?.product_family==="recordpathai_professional"&&s.metadata.org_id===row.org_id&&s.metadata.plan===row.plan&&s.metadata.trial_offer===PROFESSIONAL_BUSINESS_TRIAL_VERSION&&s.items?.data?.length===1&&s.items.data[0].price?.id===expected.id&&s.items.data[0].quantity===1&&Number.isFinite(start)&&Number.isFinite(end)&&start<=now&&end>now&&end>start&&end-start<=seconds&&s.current_period_end>=end&&Boolean(s.default_payment_method));
+}
 export function verifiedLiveSubscription(s,row,now=Math.floor(Date.now()/1000)){
  const expected=LIVE_PROFESSIONAL_PRICES[row.plan],invoice=s?.latest_invoice,charge=invoice?.charge;
  return Boolean(expected&&s?.livemode===true&&s.status==="active"&&s.customer===row.stripe_customer_id&&s.metadata?.product_family==="recordpathai_professional"&&s.metadata.org_id===row.org_id&&s.metadata.plan===row.plan&&s.items?.data?.length===1&&s.items.data[0].price?.id===expected.id&&s.items.data[0].quantity===1&&Number.isFinite(s.current_period_end)&&s.current_period_end>now&&invoice?.livemode===true&&invoice.status==="paid"&&invoice.subscription===s.id&&invoice.currency==="usd"&&invoice.amount_paid>=expected.cents&&charge?.livemode===true&&charge.paid===true&&charge.status==="succeeded"&&charge.currency==="usd"&&charge.amount_captured>=expected.cents&&charge.amount_refunded===0&&charge.refunded===false&&charge.disputed===false);
@@ -62,12 +68,13 @@ export function registerProfessionalLiveBilling(app,{context,env=process.env,str
  }
  app.post("/api/professional/live-billing/refresh",async(req,res)=>{try{
   const a=await authorized(req,res);if(!a)return;
-  const list=await allSubscriptions(a),valid=list.filter(s=>verifiedLiveSubscription(s,a.row));
+  const list=await allSubscriptions(a),validPaid=list.filter(s=>verifiedLiveSubscription(s,a.row)),validTrials=list.filter(s=>verifiedLiveTrial(s,a.row));
   const outstanding=list.filter(s=>!["canceled","incomplete_expired"].includes(s.status));
-  const paid=valid.length===1&&outstanding.length===1?valid[0]:null;
+  const selected=outstanding.length===1&&validPaid.length+validTrials.length===1?[...validPaid,...validTrials][0]:null;
   const testAccess=outstanding.length===0&&await a.ctx.rest("rpc/professional_set_test_lease","",{service:true,body:{p_org:a.row.org_id,p_user:a.ctx.user.id}})===true;
-  const entitled=testAccess?true:await setLease(a,paid);
-  return res.json({ok:true,mode:"live",plan:a.row.plan,amount_cents:a.price.unit_amount,active:entitled,subscription_exists:outstanding.length>0,test_access:testAccess,lease_minutes:20});
+  const entitled=testAccess?true:await setLease(a,selected);
+  const trialActive=Boolean(selected&&selected.status==="trialing");
+  return res.json({ok:true,mode:"live",plan:a.row.plan,amount_cents:a.price.unit_amount,active:entitled,subscription_exists:outstanding.length>0,trial_active:trialActive,trial_end:trialActive?selected.trial_end:null,test_access:testAccess,lease_minutes:20});
  }catch{return res.status(503).json({ok:false,error:"Live subscription verification unavailable. Existing access expires automatically."});}});
  app.post("/api/professional/live-billing/checkout",async(req,res)=>{
   let ctx,token,locked=false,uncertain=false;
@@ -85,6 +92,7 @@ export function registerProfessionalLiveBilling(app,{context,env=process.env,str
    const {stripe,row}=a,list=await allSubscriptions(a);
    const outstanding=s=>!["canceled","incomplete_expired"].includes(s.status);
    if(list.some(outstanding))return res.status(409).json({ok:false,error:"Manage your existing subscription rather than creating another."});
+   if(list.some(s=>s.trial_start&&s.metadata?.product_family==="recordpathai_professional"))return res.status(409).json({ok:false,error:"A Professional free trial has already been used on this account."});
    if(await ctx.rest("rpc/professional_set_test_lease","",{service:true,body:{p_org:row.org_id,p_user:ctx.user.id}})===true)return res.status(409).json({ok:false,error:"Internal testing access is active. No subscription payment is required. Refresh your account to open RecordWatch."});
    const sessions=await stripe.checkout.sessions.list({customer:row.stripe_customer_id,status:"open",limit:100});
    if(sessions.has_more||sessions.data.length>1)throw Error("Open sessions require review");
@@ -93,6 +101,11 @@ export function registerProfessionalLiveBilling(app,{context,env=process.env,str
    if(session&&!belongs(session))throw Error("Existing checkout requires review");
    const price=plan===row.plan?a.price:await stripe.prices.retrieve(LIVE_PROFESSIONAL_PRICES[plan].id);
    if(!verifiedLivePrice(price,plan))throw Error("Selected price unavailable");
+   if(session&&session.metadata.trial_offer!==PROFESSIONAL_BUSINESS_TRIAL_VERSION){
+    const expired=await stripe.checkout.sessions.expire(session.id);
+    if(expired.id!==session.id||expired.status!=="expired")throw Error("Old checkout did not expire");
+    session=null;
+   }
    if(session&&session.metadata.plan!==plan){
     const expired=await stripe.checkout.sessions.expire(session.id);
     if(expired.id!==session.id||expired.status!=="expired")throw Error("Old checkout did not expire");
@@ -111,15 +124,15 @@ export function registerProfessionalLiveBilling(app,{context,env=process.env,str
     const last=prior.data[0];
     if(last?.status==="open")throw Error("Unexpected open checkout");
     if(last&&!belongs(last))throw Error("Unexpected checkout history");
-    const metadata={product_family:"recordpathai_professional",org_id:row.org_id,plan:row.plan};
+    const metadata={product_family:"recordpathai_professional",org_id:row.org_id,plan:row.plan,trial_offer:PROFESSIONAL_BUSINESS_TRIAL_VERSION};
     // One deterministic request per last known checkout and chosen plan.
     // Keep the lock on uncertain creation; a retry must reconcile provider state.
     uncertain=true;
-    session=await stripe.checkout.sessions.create({mode:"subscription",customer:row.stripe_customer_id,line_items:[{price:price.id,quantity:1}],automatic_tax:{enabled:true},customer_update:{address:"auto"},success_url:BACK,cancel_url:BACK,metadata,subscription_data:{metadata},client_reference_id:row.org_id},{idempotencyKey:"rpai-pro-live-"+row.org_id+"-"+row.plan+"-"+(last?.id||"first")});
+    session=await stripe.checkout.sessions.create({mode:"subscription",customer:row.stripe_customer_id,line_items:[{price:price.id,quantity:1}],payment_method_collection:"always",automatic_tax:{enabled:true},customer_update:{address:"auto"},success_url:BACK,cancel_url:BACK,metadata,subscription_data:{metadata,trial_period_days:PROFESSIONAL_BUSINESS_TRIAL_DAYS,trial_settings:{end_behavior:{missing_payment_method:"cancel"}},payment_settings:{save_default_payment_method:"on_subscription"}},client_reference_id:row.org_id},{idempotencyKey:"rpai-pro-live-"+row.org_id+"-"+row.plan+"-trial30-"+(last?.id||"first")});
     uncertain=false;
    }
    const items=await stripe.checkout.sessions.listLineItems(session.id,{limit:2});
-   if(items.has_more||items.data.length!==1||items.data[0].price?.id!==price.id||items.data[0].quantity!==1||session.customer!==row.stripe_customer_id||session.livemode!==true||session.status!=="open"||new URL(session.url).origin!=="https://checkout.stripe.com")throw Error("Unexpected checkout");
+   if(items.has_more||items.data.length!==1||items.data[0].price?.id!==price.id||items.data[0].quantity!==1||session.customer!==row.stripe_customer_id||session.livemode!==true||session.status!=="open"||session.metadata?.trial_offer!==PROFESSIONAL_BUSINESS_TRIAL_VERSION||new URL(session.url).origin!=="https://checkout.stripe.com")throw Error("Unexpected checkout");
    return res.json({ok:true,mode:"live",url:session.url});
   }catch{return res.status(503).json({ok:false,error:"Professional checkout unavailable. Refresh subscription status before retrying."});}
   finally{if(locked&&!uncertain){try{await ctx.rest("rpc/professional_release_checkout","",{service:true,body:{p_user:ctx.user.id,p_token:token}});}catch{ /* The private lock expires automatically. */ }}}
